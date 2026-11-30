@@ -1,0 +1,22 @@
+# Test B: Helm installs podinfo first, then Argo CD takes over (the MP situation).
+# First: helm install podinfo-b podinfo/podinfo --version 6.16.0 -n podinfo-b --create-namespace --set replicaCount=2
+# Apply: kubectl -n argocd apply -f apps/podinfo-b.yaml
+# Then: argocd app diff podinfo-b   (BEFORE the first sync), then sync, then bump to 6.17.0.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: podinfo-b
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://stefanprodan.github.io/podinfo
+    chart: podinfo
+    targetRevision: 6.16.0
+    helm:
+      releaseName: podinfo-b
+      valuesObject:
+        replicaCount: 2
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: podinfo-b
