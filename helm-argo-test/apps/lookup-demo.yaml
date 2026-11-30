@@ -16,9 +16,9 @@ spec:
       releaseName: lookup-demo
       # Test C1 (trap): no values, the chart renders the Secret.
       # Test C2 (fix): uncomment, the chart does not render the Secret and keeps the one in the cluster.
-      # valuesObject:
-      #   secret:
-      #     create: false
+      valuesObject:
+        secret:
+          create: false
   destination:
     server: https://kubernetes.default.svc
     namespace: lookup-demo
