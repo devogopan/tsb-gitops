@@ -1,0 +1,36 @@
+spec:
+  components:
+    internalCertProvider:
+      certManager:
+        managed: EXTERNAL
+    apiServer:
+      kubeSpec:
+        deployment:
+          env: []
+    webUI:
+      kubeSpec:
+        deployment:
+          env: []
+    oap:
+      spmAgentReceiverEnabled: true
+    frontEnvoy:
+      kubeSpec:
+        overlays: []
+  organization: tetrate
+  certIssuer:
+    selfSigned: {}
+    tsbCerts: {}
+    clusterIntermediateCAs: {}
+  dataStore:
+    postgres:
+      address: postgres.datastores.svc.cluster.local:5432
+      name: tsb
+      sslMode: disable
+  telemetryStore:
+    elastic:
+      host: elasticsearch.datastores.svc.cluster.local
+      port: 9200
+      protocol: http
+      version: 7
+image:
+  registry: localhost:5000
