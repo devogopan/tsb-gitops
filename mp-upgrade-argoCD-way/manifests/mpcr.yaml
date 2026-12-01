@@ -8,31 +8,17 @@ metadata:
   labels:
     app.kubernetes.io/managed-by: "Helm"
     app.kubernetes.io/instance: "mp"
-    app.kubernetes.io/version: "1.14.3005"
-    helm.sh/chart: "managementplane-1.14.3005"
+    app.kubernetes.io/version: "1.12.11"
+    helm.sh/chart: "managementplane-1.12.11"
 spec:
   certIssuer:
     clusterIntermediateCAs: {}
-    defaultIssuer:
-      selfSigned: {}
+    selfSigned: {}
     tsbCerts: {}
   components:
-    apiServer:
-      kubeSpec:
-        deployment:
-          env: []
-    frontEnvoy:
-      kubeSpec:
-        overlays: []
     internalCertProvider:
       certManager:
         managed: EXTERNAL
-    oap:
-      spmAgentReceiverEnabled: true
-    webUI:
-      kubeSpec:
-        deployment:
-          env: []
   dataStore:
     postgres:
       address: postgres.datastores.svc.cluster.local:5432
