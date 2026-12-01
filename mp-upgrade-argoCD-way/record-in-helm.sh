@@ -49,7 +49,7 @@ else
 fi
 
 # 1. Argo CD must be done
-STATE=$(kubectl -n "$ARGOCD_NS" get application "$ARGOCD_APP" -o jsonpath='{.status.sync.status} {.status.health.status}')
+STATE=$(kubectl -n "$ARGOCD_NS" get applications.argoproj.io "$ARGOCD_APP" -o jsonpath='{.status.sync.status} {.status.health.status}')
 [ "$STATE" = "Synced Healthy" ] || { echo "Argo CD Application $ARGOCD_APP is '$STATE', expected 'Synced Healthy'. Wait or fix it first." >&2; exit 1; }
 
 # 2. the operator in the cluster must already be the version we are about to record
@@ -94,4 +94,4 @@ helm "${ARGS[@]}"
 [ "${DRY_RUN:-}" = "1" ] && { echo "dry run only, nothing written"; exit 0; }
 echo "release after:"; helm list -n "$NAMESPACE" -f "^$RELEASE\$"
 helm history "$RELEASE" -n "$NAMESPACE" | tail -3
-kubectl -n "$ARGOCD_NS" get application "$ARGOCD_APP" -o jsonpath='Argo CD: {.status.sync.status} {.status.health.status}{"\n"}'
+kubectl -n "$ARGOCD_NS" get applications.argoproj.io "$ARGOCD_APP" -o jsonpath='Argo CD: {.status.sync.status} {.status.health.status}{"\n"}'
