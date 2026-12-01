@@ -58,7 +58,8 @@ fi
 
 # 3. CRDs
 helm pull "$CHART" --repo "$CHART_REPO" --version "$VERSION" --untar --untardir "$WORK/chart" >/dev/null
-CRD_SUM=$(find "$WORK/chart/$CHART/crds" -type f | sort | xargs cat | shasum -a 256 | cut -d' ' -f1)
+if command -v sha256sum >/dev/null; then SHA=sha256sum; elif command -v shasum >/dev/null; then SHA="shasum -a 256"; else echo "missing tool: sha256sum or shasum" >&2; exit 1; fi
+CRD_SUM=$(find "$WORK/chart/$CHART/crds" -type f | sort | xargs cat | $SHA | cut -d' ' -f1)
 if [ -f manifests/.crds.sha256 ] && [ "$(cat manifests/.crds.sha256)" != "$CRD_SUM" ]; then
   mkdir -p "crds-$VERSION"
   cp "$WORK/chart/$CHART/crds/"* "crds-$VERSION/"
