@@ -42,13 +42,49 @@ those tasks are then skipped): `OPENSEARCH_INSTANCE=host:port`, `OPENSEARCH_MTLS
    This setting applies to every Application on that Argo CD.
 2. **Tools** where you run the scripts: `helm` 3.17 or newer (for `--take-ownership`), `yq` v4 (mikefarah), `python3`, `kubectl`, `git`.
 3. **1.14.3005 images** must be in the registry the values point to (`localhost:5000`): the operator image and everything in the chart's `images.txt`.
-4. **The secrets file**, outside Git, made from your original lab values. Keep the same passwords as the running system:
-   ```
-   yq 'select(documentIndex == 0) | {"secrets": .secrets}' ../../install-helm-way/onboard-MP/values-mp.yaml > ~/mp-secrets-values.yaml
-   chmod 600 ~/mp-secrets-values.yaml
-   ```
-   (`select(documentIndex == 0)` matters: the lab file ends with a second, empty YAML document that would turn `secrets` into `null`.)
+4. **Mark the live Secrets "keep" for Helm** (manual, once). Needed only for step 3 (the fake `helm upgrade`). See the next section.
 5. The Git repo is reachable from Argo CD (`application.yaml` uses the HTTPS URL; add credentials if the repo is private).
+
+## Protect the existing Secrets (manual, once, before step 3)
+
+`postgres-credentials`, `elastic-credentials` and `admin-credentials` already exist in your cluster (the Helm install created them).
+**Argo CD does not touch them, and nothing in this flow gives it a reason to:**
+
+- `manifests/` contains no Secrets. `render.sh` stops if a render ever contains one.
+- Argo CD tracks by annotation (the setting above), so it does not know these Secrets exist and can never show them as "requires pruning".
+- The Application has no `resources-finalizer`, and you sync without `--prune`.
+
+**The risk is Helm, in step 3.** The chart renders its Secrets only when `secrets:` is in the values, and `values/` must not have it.
+So `helm upgrade` would see the live Secrets as removed from the release and **delete them**. The fix is an annotation on the live Secrets,
+`helm.sh/resource-policy: keep`, which tells Helm to leave an object alone when it drops out of a release. You add it by hand, once:
+
+```
+# 1. the Secrets that belong to the Helm release (the lab: admin-, elastic- and postgres-credentials)
+helm get manifest mp -n tsb | yq -N -r 'select(.kind == "Secret") | .metadata.name' | sort -u
+
+# 2. annotate each of them
+for s in $(helm get manifest mp -n tsb | yq -N -r 'select(.kind == "Secret") | .metadata.name' | sort -u); do
+  kubectl -n tsb annotate secret "$s" helm.sh/resource-policy=keep --overwrite
+done
+
+# 3. check: every Secret from step 1 must say keep
+kubectl -n tsb get secret -o custom-columns='NAME:.metadata.name,POLICY:.metadata.annotations.helm\.sh/resource-policy'
+```
+
+The list in step 1 is the one `record-in-helm.sh` checks. Secrets the operator creates at run time are not in the Helm release and need nothing.
+
+What to know:
+
+- This does not change the Secrets' data. The annotation stays on them, so a later `helm uninstall mp` would also leave them in place (usually what you want for TSB).
+- If a new Secret enters the release later (for example `secrets.ldap` is added to the values), annotate it too. `record-in-helm.sh` stops and names any Secret that is missing the annotation.
+- Tested on 2026-12-01 in the lab with a ConfigMap: an object annotated `keep` by hand after install survives a `helm upgrade` that removes it from the chart, and an unannotated one is deleted. It has not been tried on the TSB Secrets themselves. Use `DRY_RUN=1` first (step 3).
+- Alternative: skip the annotation and give Helm the original `secrets:` block instead. Make it outside Git, and run the script with `SECRETS_VALUES=<file>` instead of `SECRETS_MODE=keep`.
+  Helm then re-applies the Secrets with the same contents (the chart's `lookup()` keeps the existing passwords), so it does write to them.
+  ```
+  yq 'select(documentIndex == 0) | {"secrets": .secrets}' ../../install-helm-way/onboard-MP/values-mp.yaml > ~/mp-secrets-values.yaml
+  chmod 600 ~/mp-secrets-values.yaml
+  ```
+  (`select(documentIndex == 0)` matters: the lab file ends with a second, empty YAML document that would turn `secrets` into `null`.)
 
 ## Step 1. Adopt the running 1.12.11 (changes nothing)
 
@@ -105,14 +141,14 @@ Wait until the components are up on 1.14.3005, then record the version in Helm.
 ## Step 3. The fake helm upgrade (`helm list`)
 
 ```
-SECRETS_VALUES=~/mp-secrets-values.yaml DRY_RUN=1 ./record-in-helm.sh 1.14.3005     # checks only
-SECRETS_VALUES=~/mp-secrets-values.yaml ./record-in-helm.sh 1.14.3005
+SECRETS_MODE=keep DRY_RUN=1 ./record-in-helm.sh 1.14.3005     # checks only
+SECRETS_MODE=keep ./record-in-helm.sh 1.14.3005
 helm list -n tsb                                                                      # mp ... managementplane-1.14.3005, revision 2
 argocd app get mp                                                                     # still Synced, Healthy
 ```
 
 The script refuses to run unless the Application is Synced and Healthy, the live operator is already the target version,
-and no Secret of the current release would be deleted. It is a real `helm upgrade --no-hooks --take-ownership` with the
+and every Secret of the current release is annotated `keep` (or given in `SECRETS_VALUES`), so Helm cannot delete one. It is a real `helm upgrade --no-hooks --take-ownership` with the
 same values Argo CD used, so it finds nothing to change and only adds the release revision.
 
 ## Rollback
@@ -130,7 +166,7 @@ git add -A . && git commit -m "mp: roll back to 1.12.11" && git push      # or: 
 argocd app diff mp                      # review
 argocd app sync mp                      # no --prune
 argocd app get mp                       # look for resources marked "requires pruning" (none are expected for this chart)
-SECRETS_VALUES=~/mp-secrets-values.yaml ./record-in-helm.sh 1.12.11      # helm list shows 1.12.11 again (a new revision)
+SECRETS_MODE=keep ./record-in-helm.sh 1.12.11      # helm list shows 1.12.11 again (a new revision)
 ```
 
 Then check the pods and the `ManagementPlane` status as in step 2. If you do need to prune something, prune that one
@@ -142,6 +178,7 @@ CRDs are not rolled back by this flow. They are identical between 1.12.11 and 1.
 
 - `helm list` is a record that **you** update with `record-in-helm.sh`. The truth is the image tags in the cluster.
 - Never put `secrets:` in `values/` or Secrets in `manifests/`. `render.sh` stops if either appears.
+- Annotate the Secrets (`helm.sh/resource-policy=keep`) before the first `record-in-helm.sh`. It stops if one is missing.
 - Never delete the Application with a cascading delete, and never add `resources-finalizer.argocd.argoproj.io`.
 - Do not enable `ServerSideApply` on this Application. Helm and Argo CD write the same objects.
 - If `mp-customization.yaml` changes in a way `apply-customization.sh` does not understand, the script stops instead of skipping it.
