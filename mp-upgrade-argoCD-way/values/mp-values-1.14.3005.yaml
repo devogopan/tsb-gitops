@@ -18,9 +18,10 @@ spec:
         overlays: []
   organization: tetrate
   certIssuer:
-    selfSigned: {}
     tsbCerts: {}
     clusterIntermediateCAs: {}
+    defaultIssuer:
+      selfSigned: {}
   dataStore:
     postgres:
       address: postgres.datastores.svc.cluster.local:5432

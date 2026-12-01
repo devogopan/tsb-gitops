@@ -7,6 +7,7 @@ You then lose Argo CD's diff and drift view of the real objects, because it only
 | File | What it is |
 |---|---|
 | `mp-customization.yaml` | Visa's 1.14 changes to the ManagementPlane CR (Ansible task list, read as it is) |
+| `mp-customization-extra.yaml` | extra 1.14 change found in the lab, same format, applied after Visa's file: `certIssuer.selfSigned` moves to `certIssuer.defaultIssuer.selfSigned` (the 1.14 operator rewrites it by itself) |
 | `values/mp-values-base.yaml` | the lab's 1.12.11 values (`spec`, `image.registry`). **No `secrets:`** |
 | `make-values.sh <version>` | base values (+ the customization for 1.14.x) -> `job/mp-values.yaml` |
 | `apply-customization.sh` | runs the tasks of `mp-customization.yaml` on a values file (needs `yq` and `python3`) |

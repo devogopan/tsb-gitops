@@ -1,0 +1,15 @@
+---
+# ============================================================================
+# Extra 1.14 changes to the ManagementPlane CR found while testing in the lab.
+# Same format as mp-customization.yaml (which is Visa's file and is left as it is).
+# Applied after it, for 1.14.x only.
+# ============================================================================
+
+- name: "[1.14] Move certIssuer.selfSigned to certIssuer.defaultIssuer.selfSigned"
+  # The 1.14 operator rewrites the CR this way by itself. If Git keeps the old field, Argo CD shows OutOfSync forever.
+  shell: |
+    yq eval '
+      with(select((.spec.certIssuer // {}) | has("selfSigned"));
+        .spec.certIssuer.defaultIssuer.selfSigned = .spec.certIssuer.selfSigned |
+        del(.spec.certIssuer.selfSigned))
+    ' -i {{ mp_cr_file }}

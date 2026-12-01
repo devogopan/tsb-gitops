@@ -5,7 +5,8 @@
 #
 # What it does
 #   1. values/mp-values-base.yaml  ->  values/mp-values-<version>.yaml
-#      For 1.14.x the tasks of mp-customization.yaml are applied on the way. Older versions get the base file as is.
+#      For 1.14.x the tasks of mp-customization.yaml (Visa's) and then mp-customization-extra.yaml are applied on the way.
+#      Older versions get the base file as is.
 #   2. helm template (release "mp", namespace "tsb", no hooks, no CRDs, no Secrets) -> manifests/
 #   3. stops if the chart's crds/ changed since the last render (Argo CD does not manage CRDs here)
 #
@@ -40,7 +41,8 @@ trap 'rm -rf "$WORK"' EXIT
 VALUES=values/mp-values-$VERSION.yaml
 cp values/mp-values-base.yaml "$VALUES"
 case "$VERSION" in
-  1.14.*) ./apply-customization.sh mp-customization.yaml "$VALUES" ;;
+  1.14.*) ./apply-customization.sh mp-customization.yaml "$VALUES"
+          ./apply-customization.sh mp-customization-extra.yaml "$VALUES" ;;
   *)      echo "no customization for $VERSION (it applies to 1.14.x only)" ;;
 esac
 
@@ -72,6 +74,11 @@ fi
 mkdir -p manifests
 find manifests -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 cp -R "$SRC/." manifests/
+# Helm 3 and Helm 4 differ in trailing blank lines. Strip them so the same input gives the same files on every machine.
+for f in manifests/*.yaml; do
+  awk '{ a[NR] = $0 } END { n = NR; while (n > 0 && a[n] == "") n--; for (i = 1; i <= n; i++) print a[i] }' "$f" > "$f.tmp"
+  mv "$f.tmp" "$f"
+done
 echo "$CRD_SUM" > manifests/.crds.sha256
 echo "$VERSION" > manifests/CHART_VERSION
 

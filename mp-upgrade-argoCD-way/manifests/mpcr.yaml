@@ -13,7 +13,8 @@ metadata:
 spec:
   certIssuer:
     clusterIntermediateCAs: {}
-    selfSigned: {}
+    defaultIssuer:
+      selfSigned: {}
     tsbCerts: {}
   components:
     apiServer:
