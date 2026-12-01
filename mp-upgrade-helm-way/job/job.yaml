@@ -1,0 +1,41 @@
+# One run = one Job. A finished Job cannot be changed, so ./run-job.sh deletes the old one first.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mp-upgrade
+  namespace: mp-upgrade
+spec:
+  backoffLimit: 0                  # never retry by itself: a half-done upgrade must be looked at by a person
+  activeDeadlineSeconds: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: mp-upgrade
+      containers:
+        - name: helm
+          image: docker.io/alpine/k8s:1.34.13
+          command: ["sh", "/script/upgrade.sh"]
+          envFrom:
+            - configMapRef:
+                name: mp-upgrade-config
+          env:
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: script
+              mountPath: /script
+            - name: values
+              mountPath: /values
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+      volumes:
+        - name: script
+          configMap:
+            name: mp-upgrade-script
+        - name: values
+          configMap:
+            name: mp-upgrade-values
+        - name: secrets
+          secret:
+            secretName: mp-secrets-values   # created by hand, never in Git (README)

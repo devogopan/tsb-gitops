@@ -1,0 +1,23 @@
+# The Job runs `helm upgrade` on the management plane chart: it creates and changes ClusterRoles, ClusterRoleBindings,
+# Deployments, Services, Secrets, the ManagementPlane CR and the Helm release Secrets. Helm can only create a ClusterRole
+# whose permissions the caller already has, so the practical choice is cluster-admin.
+# This is the biggest cost of this approach. In the lab it is fine. Visa's security team will have to approve it.
+# Remove the binding and the namespace when the upgrade is done (README, "Clean up").
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mp-upgrade
+  namespace: mp-upgrade
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mp-upgrade
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: mp-upgrade
+    namespace: mp-upgrade

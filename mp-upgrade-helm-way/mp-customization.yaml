@@ -1,0 +1,60 @@
+---
+# START GENAI
+# ============================================================================
+# Management Plane Release Customizations - TSB 1.14
+# ============================================================================
+# These customizations are automatically applied when upgrading to any TSB 1.14.x
+# ============================================================================
+
+- name: "[1.14] Remove TSB_DISABLE_SEGMENTATION from apiServer deployment env"
+  shell: |
+    yq eval '
+      .spec.components.apiServer.kubeSpec.deployment.env |=
+      map(select(.name != "TSB_DISABLE_SEGMENTATION"))
+    ' -i {{ mp_cr_file }}
+
+- name: "[1.14] Remove TSB_DISABLE_SEGMENTATION from webUI deployment env"
+  shell: |
+    yq eval '
+      .spec.components.webUI.kubeSpec.deployment.env |=
+      map(select(.name != "TSB_DISABLE_SEGMENTATION"))
+    ' -i {{ mp_cr_file }}
+
+- name: "[1.14] Enable clientCertAuth in telemetryStore elastic for mTLS clusters"
+  shell: |
+    yq eval '.spec.telemetryStore.elastic.clientCertAuth = true' -i {{ mp_cr_file }}
+  when: opensearch_mtls_client_cn is defined and opensearch_mtls_client_cn | trim != ''
+
+- name: "[1.14] Set SW_NAMESPACE env var in oap deployment to skywalking-{{ opensearch_mtls_client_cn }}"
+  shell: |
+    yq eval '
+      .spec.components.oap.kubeSpec.deployment.env |=
+      map(select(.name != "SW_NAMESPACE")) +
+      [{"name": "SW_NAMESPACE", "value": "skywalking-{{ opensearch_mtls_client_cn }}"}]
+    ' -i {{ mp_cr_file }}
+  when: opensearch_mtls_client_cn is defined and opensearch_mtls_client_cn | trim != ''
+
+- name: "[1.14] Set telemetryStore elastic host and port from opensearch_instance"
+  shell: |
+    yq eval '.spec.telemetryStore.elastic.host = "{{ opensearch_instance.split(":")[0] }}"' -i {{ mp_cr_file }}
+    yq eval '.spec.telemetryStore.elastic.port = {{ opensearch_instance.split(":")[1] }}' -i {{ mp_cr_file }}
+  when: opensearch_instance is defined and opensearch_instance | trim != ''
+
+- name: "[1.14] Set spmAgentReceiverEnabled in oap component"
+  shell: |
+    yq eval '.spec.components.oap.spmAgentReceiverEnabled = true' -i {{ mp_cr_file }}
+
+- name: "[1.14] Remove image patch from frontEnvoy Deployment overlay"
+  shell: |
+    yq eval '
+      (.spec.components.frontEnvoy.kubeSpec.overlays[] | select(.apiVersion == "apps/v1" and .kind == "Deployment" and .name == "envoy")).patches |=
+      map(select(.path != "spec.template.spec.containers.[name:envoy].image"))
+    ' -i {{ mp_cr_file }}
+
+- name: "[1.14] Remove frontEnvoy Deployment overlay if no patches remain"
+  shell: |
+    yq eval '
+      .spec.components.frontEnvoy.kubeSpec.overlays |=
+      map(select((.apiVersion != "apps/v1") or (.kind != "Deployment") or (.name != "envoy") or (.patches | length > 0)))
+    ' -i {{ mp_cr_file }}
+# END GENAI

@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - config.yaml
+  - job.yaml
+configMapGenerator:
+  - name: mp-upgrade-values        # job/mp-values.yaml, written by make-values.sh
+    namespace: mp-upgrade
+    files:
+      - mp-values.yaml
+  - name: mp-upgrade-script        # the script the Job runs
+    namespace: mp-upgrade
+    files:
+      - upgrade.sh
+generatorOptions:
+  disableNameSuffixHash: true
+images:
+  - name: docker.io/alpine/k8s     # needs helm, kubectl, yq and jq. Change the tag here (or point at your mirror).
+    newTag: 1.34.13

@@ -1,0 +1,21 @@
+# What the Job does. ./run-job.sh edits ACTION, CHART_VERSION and ROLLBACK_REVISION for you.
+#   ACTION            upgrade  = helm upgrade to CHART_VERSION with job/mp-values.yaml and the Secret mp-secrets-values
+#                     rollback = helm rollback to ROLLBACK_REVISION (empty = the previous revision)
+#   RELEASE/NAMESPACE must match `helm list -A` (the lab: mp in tsb)
+#   HELM_ATOMIC       "true" = helm upgrade --atomic: if the upgrade does not become ready in HELM_TIMEOUT, Helm rolls back by itself
+#   CHART_REPO        use your mirror when the cluster cannot reach charts.dl.tetrate.io
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mp-upgrade-config
+  namespace: mp-upgrade
+data:
+  ACTION: "upgrade"
+  CHART_VERSION: "1.14.3005"
+  ROLLBACK_REVISION: ""
+  RELEASE: "mp"
+  NAMESPACE: "tsb"
+  CHART: "managementplane"
+  CHART_REPO: "https://charts.dl.tetrate.io/public/helm/charts/"
+  HELM_ATOMIC: "true"
+  HELM_TIMEOUT: "10m"
