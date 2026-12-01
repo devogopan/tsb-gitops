@@ -1,7 +1,0 @@
-image:
-  repository: busybox
-  tag: "1.36"   # bump this (in Git) for the upgrade test
-secret:
-  create: true  # false = the chart does not render the Secret at all
-  name: demo-credentials
-  password: ""  # empty = keep the existing one (lookup), or generate a random one

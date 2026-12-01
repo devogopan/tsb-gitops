@@ -1,6 +1,0 @@
-apiVersion: v2
-name: lookup-demo
-description: Tiny chart that copies the TSB pattern - a Secret whose password is kept with lookup()
-type: application
-version: 0.1.0
-appVersion: "1.0"
