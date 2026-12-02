@@ -4,6 +4,9 @@ image:
   registry: localhost:5000
 spec:
   components:
+    # LAB ONLY (one node + required pod anti-affinity): a rolling update starts the new pod before stopping the old one, and the new
+    # pod can never be scheduled next to the old one (found at the 1.14.3012 upgrade). Recreate stops the old pod first.
+    # Applies to the three components that carry the anti-affinity: apiServer, webUI, frontEnvoy. Visa's cluster does not need it.
     internalCertProvider:
       certManager:
         managed: EXTERNAL
@@ -13,12 +16,21 @@ spec:
       kubeSpec:
         deployment:
           replicaCount: 1
+          strategy:
+            type: Recreate
     apiServer:
       kubeSpec:
         deployment:
           env:
             - name: TSB_MIGRATION_RUNTIME_HIERARCHY_BATCH_SIZE
               value: "100"
+          strategy:
+            type: Recreate
+    webUI:
+      kubeSpec:
+        deployment:
+          strategy:
+            type: Recreate
   organization: tetrate
   certIssuer:
     selfSigned: {}

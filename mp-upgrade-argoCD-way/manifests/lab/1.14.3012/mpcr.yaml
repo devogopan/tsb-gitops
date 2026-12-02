@@ -25,10 +25,14 @@ spec:
             value: "100"
           - name: TSB_MIGRATION_RUNTIME_CLUSTER_HIERARCHY_BATCH_SIZE
             value: "200"
+          strategy:
+            type: Recreate
     frontEnvoy:
       kubeSpec:
         deployment:
           replicaCount: 1
+          strategy:
+            type: Recreate
         service:
           annotations:
             gitops-upgrade-test/customized: "true"
@@ -42,6 +46,8 @@ spec:
         deployment:
           podAnnotations:
             gitops-upgrade-test/family: "1.14"
+          strategy:
+            type: Recreate
   dataStore:
     postgres:
       address: postgres.datastores.svc.cluster.local:5432
