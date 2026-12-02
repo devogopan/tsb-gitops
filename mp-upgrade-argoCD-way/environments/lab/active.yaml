@@ -4,6 +4,6 @@
 #   version   a version in versions.yaml. manifests/<env>/<version>/ must exist (./test.sh checks).
 #   appName   the Argo CD Application name
 #   server    the cluster Argo CD deploys to
-version: 1.14.3012
+version: 1.14.3005
 appName: mp
 server: https://kubernetes.default.svc
