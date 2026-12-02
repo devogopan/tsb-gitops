@@ -26,13 +26,22 @@ spec:
           - name: TSB_MIGRATION_RUNTIME_CLUSTER_HIERARCHY_BATCH_SIZE
             value: "200"
           strategy:
-            type: Recreate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+            type: RollingUpdate
     frontEnvoy:
       kubeSpec:
         deployment:
+          hpaSpec:
+            maxReplicas: 1
+            minReplicas: 1
           replicaCount: 1
           strategy:
-            type: Recreate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+            type: RollingUpdate
         service:
           annotations:
             gitops-upgrade-test/customized: "true"
@@ -47,7 +56,10 @@ spec:
           podAnnotations:
             gitops-upgrade-test/family: "1.14"
           strategy:
-            type: Recreate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+            type: RollingUpdate
   dataStore:
     postgres:
       address: postgres.datastores.svc.cluster.local:5432

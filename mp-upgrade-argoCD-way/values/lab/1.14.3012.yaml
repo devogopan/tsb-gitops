@@ -10,9 +10,10 @@ image:
 # No pod restarts for this one: only a Service annotation.
 spec:
   components:
-    # LAB ONLY (one node + required pod anti-affinity): a rolling update starts the new pod before stopping the old one, and the new
-    # pod can never be scheduled next to the old one (found at the 1.14.3012 upgrade). Recreate stops the old pod first.
-    # Applies to the three components that carry the anti-affinity: apiServer, webUI, frontEnvoy. Visa's cluster does not need it.
+    # LAB ONLY (one node + required pod anti-affinity). A default rolling update starts the new pod before stopping the old one, and the
+    # new pod can never be scheduled next to the old one (found at the 1.14.3012 upgrade). maxSurge 0 + maxUnavailable 1 stops the old pod first.
+    # Do NOT use `type: Recreate`: the live Deployments already carry rollingUpdate settings, the operator merges, and the API server
+    # rejects it ("rollingUpdate: Forbidden ... when strategy type is Recreate"). That stalls the whole reconcile (seen at the 1.14.3005 downgrade).
     internalCertProvider:
       certManager:
         managed: EXTERNAL
@@ -23,7 +24,15 @@ spec:
         deployment:
           replicaCount: 1
           strategy:
-            type: Recreate
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+          # The operator also creates an HPA with minReplicas 2, and the HPA overrides replicaCount (live: DESIRED 2, one pod Pending forever).
+          # Pinning min and max to 1 makes the HPA hold the Deployment at one pod.
+          hpaSpec:
+            minReplicas: 1
+            maxReplicas: 1
         service:
           annotations:
             gitops-upgrade-test/customized: "true"
@@ -38,12 +47,18 @@ spec:
             - name: TSB_MIGRATION_RUNTIME_CLUSTER_HIERARCHY_BATCH_SIZE
               value: "200"
           strategy:
-            type: Recreate
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
     webUI:
       kubeSpec:
         deployment:
           strategy:
-            type: Recreate
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
           podAnnotations:
             gitops-upgrade-test/family: "1.14"
   organization: tetrate

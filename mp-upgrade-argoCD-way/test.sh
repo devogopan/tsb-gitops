@@ -71,6 +71,7 @@ for e in $ENVS; do
   d=environments/$e
   eq  "$e: values.yaml is one YAML document"       "1" "$(yq 'documentIndex' $d/values.yaml | sort -u | wc -l | tr -d ' ')"
   no  "$e: values.yaml has no secrets: key"        yq -e '.secrets' $d/values.yaml
+  eq  "$e: no deployment strategy type Recreate (the operator cannot apply it to an existing Deployment)" "0" "$(yq '[.. | select(tag == "!!map" and has("strategy")) | .strategy | select(.type == "Recreate")] | length' $d/values.yaml)"
   yes "$e: values.yaml has a spec"                 yq -e '.spec' $d/values.yaml
   yes "$e: image.registry is set"                  test -n "$(yq -r '.image.registry // ""' $d/values.yaml)"
   test ! -e $d/vars.yaml && ok "$e: no vars.yaml (not used any more)" || bad "$e: vars.yaml is left over"
