@@ -1,0 +1,9 @@
+# WHICH VERSION THIS ENVIRONMENT RUNS. Change `version` and sync to upgrade or roll back. That is the only line you edit.
+# The ApplicationSet (argocd/applicationset.yaml) reads this file: one Application per environment that has it.
+# An environment without this file is only rendered, never deployed.
+#   version   a version in versions.yaml. manifests/<env>/<version>/ must exist (./test.sh checks).
+#   appName   the Argo CD Application name
+#   server    the cluster Argo CD deploys to
+version: 1.14.3005
+appName: mp
+server: https://kubernetes.default.svc

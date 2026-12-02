@@ -1,0 +1,6 @@
+# Laptop-only test environments (built from sanitized copies of the sample CRs). Never committed.
+# ./test.sh and ./render.sh pick them up when they exist and ignore them when they do not.
+environments/visa-*/
+manifests/visa-*/
+values/visa-*/
+.DS_Store

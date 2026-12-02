@@ -1,0 +1,12 @@
+# Customization: applied to exactly 1.14.3012 (a patch-level change on top of 1.14.yaml).
+# Format: partial values file, deep-merged under `spec:`. Listed under patches."1.14.3012" in versions.yaml.
+#
+# Purpose: shows that a patch bump (1.14.3005 -> 1.14.3012) can carry its own change, and that going back removes it.
+# No pod restarts for this one: only a Service annotation.
+spec:
+  components:
+    frontEnvoy:
+      kubeSpec:
+        service:
+          annotations:
+            gitops-upgrade-test/patch: "3012"

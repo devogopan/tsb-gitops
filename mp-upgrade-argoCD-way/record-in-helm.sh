@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # The "fake" helm upgrade: makes `helm list` show the version that Argo CD has already deployed.
 #
-#   SECRETS_MODE=keep ./record-in-helm.sh <chart-version>                      (recommended, see README "Protect the Secrets")
-#   SECRETS_VALUES=/path/to/secrets-values.yaml ./record-in-helm.sh <chart-version>    (alternative)
+#   SECRETS_MODE=keep ./record-in-helm.sh <env> <version>                      (recommended, see README "Protect the existing Secrets")
+#   SECRETS_VALUES=/path/to/secrets-values.yaml ./record-in-helm.sh <env> <version>    (alternative)
 #
 # Run it AFTER the Argo CD sync has finished and the Application is Synced and Healthy. Argo CD has already put the new
 # manifests in the cluster, so Helm finds (almost) nothing to change and only writes a new release revision
-# (sh.helm.release.v1.mp.vN). It is a real `helm upgrade`, with the same values Argo CD used.
+# (sh.helm.release.v1.mp.vN). It is a real `helm upgrade`, with the same values Argo CD used (values/<env>/<version>.yaml).
+# It refuses to run unless environments/<env>/active.yaml already says <version>.
 #
 # The Secrets problem: the chart renders its Secrets (postgres-credentials, elastic-credentials, admin-credentials, ...) only
 # when `secrets:` is in the values. Without it, Helm sees the live Secrets as removed from the release and DELETES them.
@@ -19,22 +20,27 @@
 # Variables
 #   RELEASE          default mp         NAMESPACE   default tsb
 #   CHART_REPO       default https://charts.dl.tetrate.io/public/helm/charts/
-#   ARGOCD_APP       default mp         ARGOCD_NS   default argocd
+#   ARGOCD_APP       default: appName of environments/<env>/active.yaml      ARGOCD_NS   default argocd
 #   DRY_RUN=1        helm upgrade --dry-run=server only, nothing is written
 set -euo pipefail
 
-VERSION=${1:?usage: SECRETS_MODE=keep $0 <chart-version>   (or SECRETS_VALUES=<file>)}
+ENV=${1:?usage: SECRETS_MODE=keep $0 <env> <version>   (or SECRETS_VALUES=<file>)}
+VERSION=${2:?usage: SECRETS_MODE=keep $0 <env> <version>   (or SECRETS_VALUES=<file>)}
 CHART=managementplane
 CHART_REPO=${CHART_REPO:-https://charts.dl.tetrate.io/public/helm/charts/}
 RELEASE=${RELEASE:-mp}
 NAMESPACE=${NAMESPACE:-tsb}
-ARGOCD_APP=${ARGOCD_APP:-mp}
 ARGOCD_NS=${ARGOCD_NS:-argocd}
 cd "$(dirname "$0")"
-
 for t in helm kubectl yq; do command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }; done
-VALUES=values/mp-values-$VERSION.yaml
-[ -f "$VALUES" ] || { echo "$VALUES not found. Run ./render.sh $VERSION first." >&2; exit 1; }
+ACTIVE=environments/$ENV/active.yaml
+[ -f "$ACTIVE" ] || { echo "$ACTIVE not found: environment $ENV is not deployed by Argo CD" >&2; exit 1; }
+ARGOCD_APP=${ARGOCD_APP:-$(yq -r '.appName' "$ACTIVE")}
+
+VALUES=values/$ENV/$VERSION.yaml
+[ -f "$VALUES" ] || { echo "$VALUES not found. Run ./render.sh $ENV $VERSION first." >&2; exit 1; }
+WANT=$(yq -r '.version' "$ACTIVE")
+[ "$WANT" = "$VERSION" ] || { echo "$ACTIVE says version $WANT, not $VERSION. Record the version Argo CD is deploying." >&2; exit 1; }
 if yq -e '.secrets' "$VALUES" >/dev/null 2>&1; then echo "$VALUES must not contain secrets" >&2; exit 1; fi
 
 if [ -n "${SECRETS_VALUES:-}" ]; then

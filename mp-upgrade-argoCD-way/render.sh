@@ -1,94 +1,153 @@
 #!/usr/bin/env bash
-# Flattens the TSB managementplane Helm chart into plain YAML for Argo CD.
+# Flattens the TSB managementplane Helm chart into plain YAML, for every environment and every version, ahead of time.
 #
-#   ./render.sh <chart-version>          e.g.  ./render.sh 1.14.3005
+#   ./render.sh --all                    every environment x every version in versions.yaml
+#   ./render.sh <env> --all              one environment, every version
+#   ./render.sh <env> <version>          one environment, one version
+#   ./render.sh --check                  render everything into a temp dir and compare with what is committed. Changes nothing.
+#                                        Exit 1 = a committed file is stale (someone changed values, versions or a
+#                                        customization and did not re-render). Use it in CI and before every push.
 #
-# What it does
-#   1. values/mp-values-base.yaml  ->  values/mp-values-<version>.yaml
-#      For 1.14.x the tasks of mp-customization.yaml (Visa's) and then mp-customization-extra.yaml are applied on the way.
-#      Older versions get the base file as is.
-#   2. helm template (release "mp", namespace "tsb", no hooks, no CRDs, no Secrets) -> manifests/
-#   3. stops if the chart's crds/ changed since the last render (Argo CD does not manage CRDs here)
-#
-# Argo CD then applies manifests/. The change is reviewed as a normal Git diff of manifests/ and values/.
-# To roll back, run it again with the old version (or git revert the commit).
+# For each environment (environments/<env>/) and version it writes
+#   values/<env>/<version>.yaml      environments/<env>/values.yaml + the customizations of the version
+#                                    (versions.yaml: common, family, patches)
+#   manifests/<env>/<version>/*.yaml helm template of the chart with those values (release "mp", namespace "tsb",
+#                                    no hooks, no CRDs, no Secrets)
+#   crds/<version>/*.yaml            the chart's CRDs (information: Argo CD does not apply them in this flow)
+# Argo CD applies manifests/<env>/<active version>/. Everything is committed, so every upgrade and rollback is reviewed Git YAML.
 #
 # Variables (all optional)
-#   CHART_REPO                  default https://charts.dl.tetrate.io/public/helm/charts/ (use your mirror if air-gapped)
-#   RELEASE / NAMESPACE         default mp / tsb (must match the Helm release that exists in the cluster)
-#   OPENSEARCH_INSTANCE, OPENSEARCH_MTLS_CLIENT_CN   passed to apply-customization.sh
-#   ACCEPT_CRD_CHANGE=1         continue although the chart's CRDs changed
+#   CHART_REPO   default https://charts.dl.tetrate.io/public/helm/charts/ (use your mirror if air-gapped)
+#   RELEASE      default mp        NAMESPACE   default tsb   (must match the Helm release in the cluster)
 set -euo pipefail
 
-VERSION=${1:?usage: $0 <chart-version>}
 CHART=managementplane
 CHART_REPO=${CHART_REPO:-https://charts.dl.tetrate.io/public/helm/charts/}
 RELEASE=${RELEASE:-mp}
 NAMESPACE=${NAMESPACE:-tsb}
 cd "$(dirname "$0")"
+# the output must not depend on the machine or the shell it is run in
+unset OPENSEARCH_INSTANCE OPENSEARCH_MTLS_CLIENT_CN
+
+usage() { sed -n '2,12p' "$0" >&2; exit 2; }
+
+CHECK=""; ENV_SEL=""; VER_SEL=""
+case "${1:-}" in
+  --all)   ENV_SEL=all; VER_SEL=all ;;
+  --check) CHECK=1; ENV_SEL=all; VER_SEL=all ;;
+  ""|-*)   usage ;;
+  *)       ENV_SEL=$1
+           case "${2:-}" in --all) VER_SEL=all ;; "") usage ;; *) VER_SEL=$2 ;; esac ;;
+esac
 
 for t in helm yq python3; do command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }; done
-[ -f values/mp-values-base.yaml ] || { echo "values/mp-values-base.yaml is missing" >&2; exit 1; }
-if yq -e '.secrets' values/mp-values-base.yaml >/dev/null 2>&1; then
-  echo "values/mp-values-base.yaml has a 'secrets:' block. Secrets must never be in Git or in the Argo CD render." >&2
-  exit 1
+[ -f versions.yaml ] || { echo "versions.yaml is missing" >&2; exit 1; }
+
+ALL_VERSIONS=$(yq -r '.versions[]' versions.yaml)
+ALL_ENVS=$(for f in environments/*/values.yaml; do basename "$(dirname "$f")"; done)
+if [ "$ENV_SEL" = all ]; then ENVS=$ALL_ENVS; else
+  [ -f "environments/$ENV_SEL/values.yaml" ] || { echo "no environment '$ENV_SEL' (environments/$ENV_SEL/values.yaml)" >&2; exit 1; }
+  ENVS=$ENV_SEL
+fi
+if [ "$VER_SEL" = all ]; then VERSIONS=$ALL_VERSIONS; else
+  echo "$ALL_VERSIONS" | grep -x "$VER_SEL" >/dev/null || { echo "version $VER_SEL is not in versions.yaml" >&2; exit 1; }
+  VERSIONS=$VER_SEL
 fi
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+if [ -n "$CHECK" ]; then OUT=$WORK/out; else OUT=$PWD; fi
+mkdir -p "$OUT"
 
-# 1. values
-VALUES=values/mp-values-$VERSION.yaml
-cp values/mp-values-base.yaml "$VALUES"
-case "$VERSION" in
-  1.14.*) ./apply-customization.sh mp-customization.yaml "$VALUES"
-          ./apply-customization.sh mp-customization-extra.yaml "$VALUES" ;;
-  *)      echo "no customization for $VERSION (it applies to 1.14.x only)" ;;
-esac
+chart_dir() {   # downloads a chart version once per run
+  local v=$1 d=$WORK/charts/$1
+  if [ ! -d "$d/$CHART" ]; then
+    mkdir -p "$d"
+    helm pull "$CHART" --repo "$CHART_REPO" --version "$v" --untar --untardir "$d" >/dev/null \
+      || { echo "cannot download $CHART $v from $CHART_REPO" >&2; exit 1; }
+  fi
+  echo "$d/$CHART"
+}
 
-# 2. render
-helm template "$RELEASE" "$CHART" --repo "$CHART_REPO" --version "$VERSION" --namespace "$NAMESPACE" \
-  -f "$VALUES" --no-hooks --output-dir "$WORK/out" >/dev/null
-SRC="$WORK/out/$CHART/templates"
-[ -d "$SRC" ] || { echo "helm template produced nothing" >&2; exit 1; }
+render_one() {  # <env> <version>
+  local env=$1 v=$2 src=environments/$1
+  local vals=$OUT/values/$env/$v.yaml dest=$OUT/manifests/$env/$v tmp=$WORK/tpl-$env-$v
+  local family=${v%.*} summary="no customization"
 
-if grep -l '^kind: Secret' -r "$SRC" >/dev/null 2>&1; then
-  echo "the render contains a Secret. Helm's lookup() does not work here, so it would overwrite the real one:" >&2
-  grep -l '^kind: Secret' -r "$SRC" >&2
-  exit 1
+  [ "$(yq 'documentIndex' "$src/values.yaml" | sort -u | wc -l | tr -d ' ')" = "1" ] \
+    || { echo "$src/values.yaml has more than one YAML document" >&2; exit 1; }
+  if yq -e '.secrets' "$src/values.yaml" >/dev/null 2>&1; then
+    echo "$src/values.yaml has a 'secrets:' block. Secrets must never be in Git or in the Argo CD render." >&2; exit 1
+  fi
+
+  # 1. values = the environment's values + the customizations of the version
+  mkdir -p "$(dirname "$vals")"
+  cp "$src/values.yaml" "$vals"
+  local f nfiles=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [ -f "$f" ] || { echo "customization file $f (versions.yaml) does not exist" >&2; exit 1; }
+    ./apply-customization.sh "$f" "$vals" >/dev/null || { echo "customization $f failed for $env $v" >&2; exit 1; }
+    nfiles=$((nfiles + 1))
+  done < <(yq -r '(.common // [])[], (.families["'"$family"'"] // [])[], (.patches["'"$v"'"] // [])[]' versions.yaml)
+  [ "$nfiles" = 0 ] || summary="$nfiles customization files"
+  { echo "# GENERATED by render.sh from environments/$env/values.yaml + the customizations of $v (versions.yaml). Do not edit."
+    cat "$vals"; } > "$vals.tmp" && mv "$vals.tmp" "$vals"
+
+  # 2. helm template
+  helm template "$RELEASE" "$(chart_dir "$v")" --namespace "$NAMESPACE" -f "$vals" --no-hooks --output-dir "$tmp" >/dev/null
+  [ -d "$tmp/$CHART/templates" ] || { echo "helm template produced nothing for $env $v" >&2; exit 1; }
+  if grep -rl '^kind: Secret' "$tmp/$CHART/templates" >/dev/null 2>&1; then
+    echo "the render of $env $v contains a Secret. Helm's lookup() does not work in this flow, so it would overwrite the real one:" >&2
+    grep -rl '^kind: Secret' "$tmp/$CHART/templates" >&2; exit 1
+  fi
+
+  # 3. write manifests/<env>/<version>/ (Helm 3 and 4 differ in trailing blank lines: strip them so output is the same everywhere)
+  rm -rf "$dest"; mkdir -p "$dest"
+  cp "$tmp/$CHART/templates/"*.yaml "$dest/"
+  local m
+  for m in "$dest"/*.yaml; do
+    awk '{ a[NR] = $0 } END { n = NR; while (n > 0 && a[n] == "") n--; for (i = 1; i <= n; i++) print a[i] }' "$m" > "$m.tmp"
+    mv "$m.tmp" "$m"
+  done
+
+  # 4. CRDs of the chart version (once per run)
+  if [ ! -e "$WORK/crds-done-$v" ]; then
+    rm -rf "$OUT/crds/$v"; mkdir -p "$OUT/crds/$v"
+    cp "$(chart_dir "$v")/crds/"* "$OUT/crds/$v/"
+    touch "$WORK/crds-done-$v"
+  fi
+  printf '  %-10s %-10s -> manifests/%s/%s (%s objects; %s)\n' "$env" "$v" "$env" "$v" "$(ls "$dest" | wc -l | tr -d ' ')" "$summary"
+}
+
+echo "rendering ($( [ -n "$CHECK" ] && echo 'check only, into a temp dir' || echo 'writing into this folder' )):"
+for e in $ENVS; do for v in $VERSIONS; do render_one "$e" "$v"; done; done
+
+# CRD differences between neighbouring versions (information)
+if [ "$VER_SEL" = all ]; then
+  prev=""; crd_note=""
+  for v in $ALL_VERSIONS; do
+    if [ -n "$prev" ] && ! diff -rq "$OUT/crds/$prev" "$OUT/crds/$v" >/dev/null 2>&1; then
+      crd_note="$crd_note $prev->$v"
+    fi
+    prev=$v
+  done
+  if [ -z "$crd_note" ]; then echo "CRDs: identical in all versions"; else
+    echo "CRDs differ between:$crd_note. Argo CD does not apply CRDs here: kubectl apply --server-side -f crds/<version>/ before that hop."
+  fi
 fi
 
-# 3. CRDs
-helm pull "$CHART" --repo "$CHART_REPO" --version "$VERSION" --untar --untardir "$WORK/chart" >/dev/null
-if command -v sha256sum >/dev/null; then SHA=sha256sum; elif command -v shasum >/dev/null; then SHA="shasum -a 256"; else echo "missing tool: sha256sum or shasum" >&2; exit 1; fi
-CRD_SUM=$(find "$WORK/chart/$CHART/crds" -type f | sort | xargs cat | $SHA | cut -d' ' -f1)
-if [ -f manifests/.crds.sha256 ] && [ "$(cat manifests/.crds.sha256)" != "$CRD_SUM" ]; then
-  mkdir -p "crds-$VERSION"
-  cp "$WORK/chart/$CHART/crds/"* "crds-$VERSION/"
-  echo "WARNING: the chart's CRDs changed. Copied to crds-$VERSION/. Apply them before the sync:" >&2
-  echo "         kubectl apply --server-side -f crds-$VERSION/" >&2
-  [ "${ACCEPT_CRD_CHANGE:-}" = "1" ] || { echo "stopping. Re-run with ACCEPT_CRD_CHANGE=1 once that is handled." >&2; exit 1; }
+if [ -n "$CHECK" ]; then
+  stale=0
+  for d in manifests values crds; do
+    if ! diff -rq -x .DS_Store "$d" "$OUT/$d" >/dev/null 2>&1; then
+      echo "STALE: $d/ differs from a fresh render:" >&2
+      diff -rq -x .DS_Store "$d" "$OUT/$d" | sed 's#^#  #' | sed "s#$OUT#<fresh>#" >&2 || true
+      stale=1
+    fi
+  done
+  [ "$stale" = 0 ] || { echo "run ./render.sh --all and commit the result" >&2; exit 1; }
+  echo "OK: everything committed matches a fresh render"
+else
+  echo "done. Next: ./test.sh, review 'git diff', commit."
 fi
-
-# write manifests/
-mkdir -p manifests
-find manifests -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-cp -R "$SRC/." manifests/
-# Helm 3 and Helm 4 differ in trailing blank lines. Strip them so the same input gives the same files on every machine.
-for f in manifests/*.yaml; do
-  awk '{ a[NR] = $0 } END { n = NR; while (n > 0 && a[n] == "") n--; for (i = 1; i <= n; i++) print a[i] }' "$f" > "$f.tmp"
-  mv "$f.tmp" "$f"
-done
-echo "$CRD_SUM" > manifests/.crds.sha256
-echo "$VERSION" > manifests/CHART_VERSION
-
-echo
-echo "rendered $CHART $VERSION as release $RELEASE in namespace $NAMESPACE -> manifests/"
-for f in manifests/*.yaml; do
-  yq -r '"  " + .kind + "/" + .metadata.name' "$f"
-done
-echo "images:"
-grep -rhoE 'image: .*' manifests | sort -u | sed 's/^/  /'
-echo
-echo "values used: $VALUES"
-echo "next: review 'git diff', commit, push, then sync the Argo CD Application (see README.md)"

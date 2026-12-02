@@ -1,0 +1,16 @@
+# Customization: applied to EVERY version (1.12.x and 1.14.x), so a rollback keeps it.
+# Format: a partial values file. Everything under `spec:` is deep-merged into environments/<env>/values.yaml
+# (maps are merged key by key, lists are appended). Only `spec:` is allowed here.
+# Listed under `common:` in versions.yaml.
+#
+# Purpose: a harmless, visible marker that does NOT restart any pod. After a sync, look for it:
+#   kubectl -n tsb get managementplane -o jsonpath='{.items[0].spec.components.frontEnvoy.kubeSpec.service.annotations}'
+#   kubectl -n tsb get svc envoy -o jsonpath='{.metadata.annotations}'      # if the operator copies it (not verified)
+# Fields: ManagementPlane CR spec.components.frontEnvoy.kubeSpec.service.annotations (api/install/kubernetes/k8s.proto, Service.annotations).
+spec:
+  components:
+    frontEnvoy:
+      kubeSpec:
+        service:
+          annotations:
+            gitops-upgrade-test/customized: "true"

@@ -1,0 +1,46 @@
+# One Argo CD Application per environment that has environments/<env>/active.yaml.
+# Apply by hand, once (README "Switch the live Application to this layout"):
+#   kubectl -n argocd apply -f argocd/applicationset.yaml
+#
+# Each generated Application deploys manifests/<env>/<version>/ where <version> is the one line of active.yaml.
+# Change that line in a PR, merge, and the Application shows OutOfSync. Syncing stays manual: nothing is applied until a person syncs.
+#
+# - requeueAfterSeconds: 60 -> the ApplicationSet re-reads Git every minute (the default is 3 minutes).
+# - No automated sync, no prune, no resources-finalizer on the generated Applications. Deleting one must leave the MP running.
+# - preserveResourcesOnDeletion: deleting this ApplicationSet deletes the Applications but NOT what they deployed.
+# - Client-side apply (the default). Do not turn on ServerSideApply: Helm (record-in-helm.sh) writes the same objects.
+# - Needs Argo CD 2.5 or newer (goTemplate), with resource tracking by annotation (README "Before you start").
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: mp
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - git:
+        repoURL: https://github.com/devogopan/tsb-gitops.git
+        revision: main
+        requeueAfterSeconds: 60
+        files:
+          - path: mp-upgrade-argoCD-way/environments/*/active.yaml
+  template:
+    metadata:
+      name: '{{ .appName }}'
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/devogopan/tsb-gitops.git
+        targetRevision: main
+        path: 'mp-upgrade-argoCD-way/manifests/{{ .path.basename }}/{{ .version }}'
+      destination:
+        server: '{{ .server }}'
+        namespace: tsb
+      ignoreDifferences:
+        - group: install.tetrate.io
+          kind: ManagementPlane
+          jsonPointers:
+            - /status

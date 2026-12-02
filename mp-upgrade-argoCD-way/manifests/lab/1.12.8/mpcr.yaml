@@ -8,17 +8,38 @@ metadata:
   labels:
     app.kubernetes.io/managed-by: "Helm"
     app.kubernetes.io/instance: "mp"
-    app.kubernetes.io/version: "1.12.11"
-    helm.sh/chart: "managementplane-1.12.11"
+    app.kubernetes.io/version: "1.12.8"
+    helm.sh/chart: "managementplane-1.12.8"
 spec:
   certIssuer:
     clusterIntermediateCAs: {}
     selfSigned: {}
     tsbCerts: {}
   components:
+    apiServer:
+      kubeSpec:
+        deployment:
+          env:
+          - name: TSB_MIGRATION_RUNTIME_HIERARCHY_BATCH_SIZE
+            value: "100"
+          - name: TSB_MIGRATION_RUNTIME_CLUSTER_HIERARCHY_BATCH_SIZE
+            value: "100"
+    frontEnvoy:
+      kubeSpec:
+        deployment:
+          replicaCount: 1
+        service:
+          annotations:
+            gitops-upgrade-test/customized: "true"
+            gitops-upgrade-test/family: "1.12"
     internalCertProvider:
       certManager:
         managed: EXTERNAL
+    webUI:
+      kubeSpec:
+        deployment:
+          podAnnotations:
+            gitops-upgrade-test/family: "1.12"
   dataStore:
     postgres:
       address: postgres.datastores.svc.cluster.local:5432

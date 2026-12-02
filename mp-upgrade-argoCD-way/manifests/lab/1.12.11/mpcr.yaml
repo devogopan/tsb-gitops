@@ -1,0 +1,56 @@
+---
+# Source: managementplane/templates/mpcr.yaml
+apiVersion: install.tetrate.io/v1alpha1
+kind: ManagementPlane
+metadata:
+  name: managementplane
+  namespace: tsb
+  labels:
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/instance: "mp"
+    app.kubernetes.io/version: "1.12.11"
+    helm.sh/chart: "managementplane-1.12.11"
+spec:
+  certIssuer:
+    clusterIntermediateCAs: {}
+    selfSigned: {}
+    tsbCerts: {}
+  components:
+    apiServer:
+      kubeSpec:
+        deployment:
+          env:
+          - name: TSB_MIGRATION_RUNTIME_HIERARCHY_BATCH_SIZE
+            value: "100"
+          - name: TSB_MIGRATION_RUNTIME_CLUSTER_HIERARCHY_BATCH_SIZE
+            value: "100"
+    frontEnvoy:
+      kubeSpec:
+        deployment:
+          replicaCount: 1
+        service:
+          annotations:
+            gitops-upgrade-test/customized: "true"
+            gitops-upgrade-test/family: "1.12"
+    internalCertProvider:
+      certManager:
+        managed: EXTERNAL
+    webUI:
+      kubeSpec:
+        deployment:
+          podAnnotations:
+            gitops-upgrade-test/family: "1.12"
+  dataStore:
+    postgres:
+      address: postgres.datastores.svc.cluster.local:5432
+      name: tsb
+      sslMode: disable
+  organization: tetrate
+  telemetryStore:
+    elastic:
+      host: elasticsearch.datastores.svc.cluster.local
+      port: 9200
+      protocol: http
+      version: 7
+  # If the hub isn't specified, use the image registry value used for the operator deployment that is required
+  hub: localhost:5000

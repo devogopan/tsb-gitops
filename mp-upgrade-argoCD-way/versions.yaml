@@ -1,0 +1,38 @@
+# What render.sh builds, and which customizations go with each version.
+#
+# versions   every chart version that gets a folder under manifests/<env>/. Add a version here, run ./render.sh --all,
+#            commit. Removing one here leaves a stale folder that ./test.sh reports.
+# common     customization files applied to EVERY version.
+# families   "<major>.<minor>" -> customization files for every version of that family.
+# patches    "<exact version>" -> customization files for that one version (optional).
+#            A version gets: environments/<env>/values.yaml, then common, then its family, then its patches, in list order.
+#            A customization is a partial values file (*.yaml, merged under `spec:`) or a yq expression (*.yq).
+#            Details: README "Customizations".
+# hops       "to version" -> the versions it may be entered from. ./check-hop.sh stops a change of
+#            environments/<env>/active.yaml that is not listed. Edit this when the support matrix changes.
+#            Confirmed by the engagement owner (rollbacks to 1.12.8 and 1.12.11 included).
+versions:
+  - 1.12.8
+  - 1.12.11
+  - 1.14.3005
+  - 1.14.3012
+
+common:
+  - customizations/all.yaml
+
+families:
+  "1.12":
+    - customizations/1.12.yaml
+  "1.14":
+    - customizations/1.14.yaml
+    - customizations/1.14-certissuer.yq
+
+patches:
+  "1.14.3012":
+    - customizations/1.14.3012.yaml
+
+hops:
+  1.12.8:    [1.12.11, 1.14.3005, 1.14.3012]
+  1.12.11:   [1.12.8, 1.14.3005, 1.14.3012]
+  1.14.3005: [1.12.11, 1.14.3012]
+  1.14.3012: [1.12.11, 1.14.3005]
