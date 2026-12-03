@@ -1,0 +1,64 @@
+# Lab: kind, one node, external Postgres, Elasticsearch and cert-manager. A Helm values file for the managementplane chart.
+# No secrets here, ever (the Secrets exist in the cluster; see README "Protect the existing Secrets").
+image:
+  registry: localhost:5000
+spec:
+  components:
+    # LAB ONLY (one node + required pod anti-affinity). A default rolling update starts the new pod before stopping the old one, and the
+    # new pod can never be scheduled next to the old one (found at the 1.14.3012 upgrade). maxSurge 0 + maxUnavailable 1 stops the old pod first.
+    # Do NOT use `type: Recreate`: the live Deployments already carry rollingUpdate settings, the operator merges, and the API server
+    # rejects it ("rollingUpdate: Forbidden ... when strategy type is Recreate"). That stalls the whole reconcile (seen at the 1.14.3005 downgrade).
+    internalCertProvider:
+      certManager:
+        managed: EXTERNAL
+    frontEnvoy:
+      # LAB ONLY. One node and a required pod anti-affinity: a second envoy replica can never be scheduled,
+      # which makes the frontEnvoy component (and so the CR phase) report FAILED. Visa's cluster does not need this.
+      kubeSpec:
+        deployment:
+          replicaCount: 1
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+          # The operator also creates an HPA with minReplicas 2, and the HPA overrides replicaCount (live: DESIRED 2, one pod Pending forever).
+          # Pinning min and max to 1 makes the HPA hold the Deployment at one pod.
+          hpaSpec:
+            minReplicas: 1
+            maxReplicas: 1
+    apiServer:
+      kubeSpec:
+        deployment:
+          env:
+            - name: TSB_MIGRATION_RUNTIME_HIERARCHY_BATCH_SIZE
+              value: "100"
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+    webUI:
+      kubeSpec:
+        deployment:
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+  organization: tetrate
+  certIssuer:
+    selfSigned: {}
+    tsbCerts: {}
+    clusterIntermediateCAs: {}
+  dataStore:
+    postgres:
+      address: postgres.datastores.svc.cluster.local:5432
+      name: tsb
+      sslMode: disable
+  telemetryStore:
+    elastic:
+      host: elasticsearch.datastores.svc.cluster.local
+      port: 9200
+      protocol: http
+      version: 7
