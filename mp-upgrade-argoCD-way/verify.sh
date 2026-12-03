@@ -70,6 +70,12 @@ run_checks() {
   echo "          webUI pod annotation family      = $(kubectl -n "$NAMESPACE" get deploy web -o jsonpath='{.spec.template.metadata.annotations["gitops-upgrade-test/family"]}' 2>/dev/null)"
   echo "          envoy Service annotations        = $(kubectl -n "$NAMESPACE" get svc envoy -o jsonpath='{.metadata.annotations}' 2>/dev/null)"
 
+  echo "  info  what the values variant changes (og: envoy default image, n2ac 1, no tsb overlay args | test: envoy proxyv2:1.24.6, n2ac 0, tsb --max-grpc-stream-msg-size):"
+  echo "          envoy image          = $(kubectl -n "$NAMESPACE" get deploy envoy -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null)"
+  echo "          n2ac replicas        = $(kubectl -n "$NAMESPACE" get deploy n2ac -o jsonpath='{.spec.replicas}' 2>/dev/null)"
+  echo "          tsb max-grpc arg     = $(kubectl -n "$NAMESPACE" get deploy tsb -o jsonpath='{.spec.template.spec.containers[0].args}' 2>/dev/null | grep -o 'max-grpc-stream-msg-size=[0-9]*')"
+  echo "          operator errors      = $(kubectl -n "$NAMESPACE" logs deploy/tsb-operator-management-plane --since=10m 2>/dev/null | grep -c -i -E 'error|invalid|forbidden') (last 10 min; must be 0)"
+
   echo "  info  Secret resourceVersions (must not change across a step):"
   local s
   for s in $(helm get manifest "$RELEASE" -n "$NAMESPACE" 2>/dev/null | yq -N -r 'select(.kind == "Secret") | .metadata.name' | sort -u) admin-credentials elastic-credentials postgres-credentials; do

@@ -72,6 +72,19 @@ for e in $ENVS; do
   eq  "$e: values.yaml is one YAML document"       "1" "$(yq 'documentIndex' $d/values.yaml | sort -u | wc -l | tr -d ' ')"
   no  "$e: values.yaml has no secrets: key"        yq -e '.secrets' $d/values.yaml
   eq  "$e: no deployment strategy type Recreate (the operator cannot apply it to an existing Deployment)" "0" "$(yq '[.. | select(tag == "!!map" and has("strategy")) | .strategy | select(.type == "Recreate")] | length' $d/values.yaml)"
+  vfound=0
+  for vf in $d/values-*.yaml; do
+    [ -f "$vf" ] || continue
+    vn=$(basename $vf .yaml); vn=${vn#values-}
+    eq  "$e: variant $vn is one YAML document"          "1" "$(yq 'documentIndex' $vf | sort -u | wc -l | tr -d ' ')"
+    no  "$e: variant $vn has no secrets: key"           yq -e '.secrets' $vf
+    yes "$e: variant $vn has a spec and image.registry" test -n "$(yq -r '.spec.organization // ""' $vf)$(yq -r '.image.registry // ""' $vf)"
+    eq  "$e: variant $vn has no strategy type Recreate" "0" "$(yq '[.. | select(tag == "!!map" and has("strategy")) | .strategy | select(.type == "Recreate")] | length' $vf)"
+    cmp -s $vf $d/values.yaml && vfound=1
+  done
+  if ls $d/values-*.yaml >/dev/null 2>&1; then
+    eq "$e: values.yaml is a copy of one variant (cp values-<variant>.yaml values.yaml; edit the variant file, not values.yaml)" "1" "$vfound"
+  fi
   yes "$e: values.yaml has a spec"                 yq -e '.spec' $d/values.yaml
   yes "$e: image.registry is set"                  test -n "$(yq -r '.image.registry // ""' $d/values.yaml)"
   test ! -e $d/vars.yaml && ok "$e: no vars.yaml (not used any more)" || bad "$e: vars.yaml is left over"
