@@ -28,7 +28,7 @@ customizations/
   1.14.3012.yaml              that one version only: one more Service annotation
   1.14-certissuer.yq          1.14 only: certIssuer.selfSigned moves under defaultIssuer (the 1.14 operator does it too)
 environments/
-  lab/                        the real test cluster. values.yaml, active.yaml  -> deployed by Argo CD
+  lab/                        the real test cluster. values.yaml (= the active variant), values-og.yaml, values-test.yaml, active.yaml  -> deployed by Argo CD
   visa-np1/                   render-only test set 1 (from samples/mp1.yaml, sanitized). values.yaml
   visa-np2/                   render-only test set 2 (from samples/mp2.yaml, sanitized). values.yaml
 values/<env>/<version>.yaml   generated: the environment's values after the customizations
@@ -411,6 +411,72 @@ the operator patches may keep an old value. Write down every leftover you find: 
 | `helm list` shows another version than Argo CD | run `record-in-helm.sh <env> <version>` after `verify.sh` passes. It is only a record |
 
 The previous values are always in Git: `git revert` of the commit and one sync returns the lab to what it ran before. That is the whole rollback of a values change.
+
+### D. Switch versions and values together (lab test run, manual)
+
+Two values variants live next to the lab's `values.yaml`: `values-og.yaml` (plain lab) and `values-test.yaml` (overlays, gitops, n2ac, xcp, envoy image).
+`values.yaml` is what gets rendered, so it must be a copy of one variant. Edit the variant files, never `values.yaml` (`./test.sh` fails if `values.yaml` matches no variant).
+
+Run from `mp-upgrade-argoCD-way/`. Before iteration 1, save a baseline:
+```
+./verify.sh lab > baseline.txt
+kubectl -n tsb get pods -o wide > pods-baseline.txt
+kubectl -n tsb get svc envoy -o jsonpath='{.metadata.annotations}'; echo
+```
+
+**Every iteration** (`<variant>` = `og` or `test`, `<version>` from the table; skip a line when the table says "only version" or "only values"):
+```
+# 1. values (skip if only the version changes)
+cp environments/lab/values-<variant>.yaml environments/lab/values.yaml
+./render.sh lab --all
+
+# 2. version (skip if only the values change)
+vi environments/lab/active.yaml                  # version: <version>
+
+# 3. check, commit, push
+./check-hop.sh lab                               # is the hop allowed?
+./test.sh --quick                                # ALL ... CHECKS PASSED
+git add -A . && git commit -m "lab: <version> <variant>" && git push      # commit every step: check-hop compares with the last commit
+
+# 4. look at what will change, then apply
+sleep 70; argocd app diff mp                     # compare with "Expect" below
+argocd app sync mp
+
+# 5. verify
+./verify.sh lab --wait 900
+SECRETS_MODE=keep ./record-in-helm.sh lab <version>
+./verify.sh lab
+kubectl -n tsb logs deploy/tsb-operator-management-plane --since=15m | grep -i -E "error|invalid|forbidden"     # must print nothing
+```
+If `check-hop.sh` refuses, undo with `git checkout -- environments/lab values manifests`.
+
+**Pass:** `VERIFY PASSED` twice, no operator error line, Secret `resourceVersion` lines unchanged from the baseline, `helm list -n tsb` shows the version.
+**Stop at the first failure.** Keep the `argocd app diff`, the `verify.sh` output and the operator log lines. Do not delete pods by hand.
+
+| # | version, variant | Changes | Expect in `argocd app diff mp` |
+|---|---|---|---|
+| 1 | `1.14.3005`, `og` | values only | CR only: the `test` overlays, gitops, n2ac, xcp, `teamSyncSchedule` **removed** (if the lab ran `test`); nothing else |
+| 2 | `1.14.3005`, `test` | values only | the reverse: all of them **added**. `verify` info: envoy image `proxyv2:1.24.6-...`, n2ac replicas 0, tsb arg `max-grpc-stream-msg-size` |
+| 3 | `1.14.3012`, `test` | version only | labels, operator image, one new Service annotation `patch=3012`. No values change |
+| 4 | `1.14.3005`, `og` | both | operator image and labels back, `patch` gone from the CR, the `test` overlays removed |
+| 5 | `1.14.3012`, `og` | version only | labels, operator image, `patch=3012` |
+| 6 | `1.12.11`, `test` | both (family rollback) | `defaultIssuer` -> `selfSigned`, family markers 1.14 -> 1.12 (batch size 200 -> 100), operator image, overlays added |
+| 7 | `1.12.11`, `og` | values only | overlays removed, nothing else |
+| 8 | `1.12.8`, `og` | version only | labels and operator image only |
+| 9 | `1.12.8`, `test` | values only | overlays added, nothing else |
+| 10 | `1.12.11`, `test` | version only | labels and operator image only |
+| 11 | `1.14.3005`, `test` | forward | `selfSigned` -> `defaultIssuer`, family markers 1.12 -> 1.14, operator image |
+| 12 | `1.14.3012`, `og` | both | operator image, `patch=3012`, overlays removed |
+| 13 | `1.14.3005`, `og` | version only (end state = start of 1) | the reverse of 12 |
+
+Hops are limited by `versions.yaml`: 1.14.3005 can only be entered from 1.12.11 or 1.14.3012, so 1.12.8 goes through 1.12.11 (iteration 10). `check-hop.sh` stops a forbidden hop.
+
+**Extra checks, only after these iterations**
+- after 1, 4, 7, 12, 13 (overlays removed): `kubectl -n tsb get deploy envoy n2ac -o custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image,REPLICAS:.spec.replicas` must show the **default** envoy image and n2ac replicas 1. If an overlay value stayed, write it down (leftover).
+- after 2, 6, 9, 11 (overlays added): the envoy image is `proxyv2:1.24.6-...`, n2ac replicas 0, `kubectl -n tsb get hpa` shows min 1 max 1.
+- after 3, 5, 12: `kubectl -n tsb get svc envoy -o jsonpath='{.metadata.annotations}'` has `patch=3012`. After 4, 7, 13 the CR no longer has it; the Service may keep it (known, note it).
+- after 6 to 10 (1.12.x): the operator log must have no `unknown field`. A field that 1.12 does not know shows up here.
+- after 13: `diff baseline.txt <(./verify.sh lab)` shows only timestamps and pod names. Same images, same Secret versions.
 
 ## Rollback
 
