@@ -294,6 +294,124 @@ Negative tests, on a branch (do not merge):
 | **N4** Secret in values | add `secrets:` to the values, `./render.sh lab 1.14.3005` | it stops with "has a 'secrets:' block" |
 | **N5** drift | `kubectl -n tsb scale deploy tsb-operator-management-plane --replicas=0`, then `argocd app get mp --refresh` | `OutOfSync`. `argocd app sync mp` puts it back. (Sync is manual, so Argo CD shows the drift but does not heal it) |
 
+### C. Testing a changed values file (any `environments/<env>/values.yaml`)
+
+Use this every time you change an environment's values: new overlays, resources, env variables, a copy of a live CR. A values file is rendered into
+**every** version folder of that environment, so one change reaches 1.12.x and 1.14.x alike. Go from the safest step to the one that touches the cluster.
+Stop at the first step that fails.
+
+The lab, for the first four steps, must stay on its current version. Do **not** change `active.yaml` while testing the values.
+
+#### C0. Read the file for things that do not belong (2 minutes)
+
+| Look for | Why |
+|---|---|
+| an image in an overlay (`...containers.[name:envoy].image`) | it must be `<registry>/<name>:<tag>` and exist in the registry. A missing name (`localhost:5000/1.24.6-...`) is read as a repository without a tag. An older tag than the one the operator uses would also downgrade the component |
+| an overlay that patches a list element by name (`env[name:SW_NAMESPACE]`) | the element must already exist in the object. If it does not, the operator cannot apply the patch, logs an error, and **stops reconciling that group** (the same effect as the `Recreate` error in "Rules and traps") |
+| `replicas` set to 0 in an overlay (for example `n2ac`) | the component runs no pods. Intended, but `verify.sh` and your expectations must agree |
+| internal names (`np-os-01`, host names, DNs, registries) | the file is committed. Replace them with generic names before `git add` |
+| `secrets:` | never. `render.sh` stops, but do not rely on it |
+| `deployment.strategy.type: Recreate` | refused by `./test.sh`: the operator cannot apply it to an existing Deployment |
+| a list that the customizations also append to (`apiServer ... env`) | the customization adds `TSB_MIGRATION_RUNTIME_CLUSTER_HIERARCHY_BATCH_SIZE`; do not add the same name in the values |
+
+```
+# the image of an overlay must exist (use your registry and image name):
+curl -s localhost:5000/v2/_catalog | tr ',' '\n' | grep -i -E "proxy"
+curl -s localhost:5000/v2/<image-name>/tags/list
+```
+
+#### C1. Locally, nothing touches the cluster
+
+```
+./render.sh <env> --all            # rewrites values/<env>/ and manifests/<env>/ for every version of that environment
+./test.sh                          # expect: ALL <n> CHECKS PASSED
+git status --short                 # only environments/<env>/values.yaml, values/<env>/ and manifests/<env>/ ...
+git diff --stat manifests/<env>/<active version>/
+```
+
+What to expect:
+- Only `mpcr.yaml` changes in each version folder. The operator Deployment, ClusterRole, ClusterRoleBinding, Service and ServiceAccount stay byte for byte the same.
+  If another file changes, the values file contains something that is not a CR spec, or the chart changed: stop and read `git diff`.
+- `./test.sh` section 4 reports "nothing outside the customized fields changed" per version, so the values reach the CR as written.
+- Review the CR change in one page (the active version of the lab):
+  ```
+  git diff manifests/lab/1.14.3005/mpcr.yaml
+  ```
+  Every line must be something you meant to change.
+
+If `./test.sh` fails, the message names the environment, the version and the check. Typical causes: a duplicated env name, an unquoted number where a string is expected,
+a value that the customizations now also set.
+
+#### C2. Ask the cluster to validate the CR, without applying it
+
+The operator registers a validating webhook for the `ManagementPlane`. A server-side dry run sends the CR through it and shows what Kubernetes would do:
+
+```
+kubectl apply --dry-run=server -f manifests/<env>/<active version>/mpcr.yaml
+kubectl diff -f manifests/<env>/<active version>/mpcr.yaml
+```
+
+- `... configured (server dry run)` and a `kubectl diff` that matches the C1 `git diff` = good. `kubectl diff` also shows fields the operator added to the live CR by itself (defaults, for example `hpaSpec`);
+  those are not your change and Argo CD ignores them.
+- An error that names a field (`unknown field`, `invalid`) is a bad value. Fix the values file, go back to C1.
+- An error saying the webhook does not support dry run only means this step cannot be used here. Skip it; C3 will show the same errors in the operator log.
+
+#### C3. Apply it at the same version (only the CR changes)
+
+```
+git add -A . && git commit -m "<env>: values change" && git push        # push from the machine that has the repo; the Application reads GitHub
+sleep 70; argocd app diff mp                                              # must equal the C1 diff of mpcr.yaml, and nothing else
+argocd app sync mp                                                        # no --prune
+kubectl -n tsb logs deploy/tsb-operator-management-plane -f | grep -i -E "error|invalid|forbidden"     # leave it running in a second terminal
+./verify.sh <env> --wait 900
+```
+
+- **Before the sync:** save a baseline: `./verify.sh <env> > before.txt` and `kubectl -n tsb get pods -o wide > pods-before.txt`. The Secret `resourceVersion` lines must be identical after.
+- **What restarts:** every component whose overlay or env changed gets a new pod: for example envoy (image overlay), apiServer (args, env), oap (env), xcp. A component whose `replicas` you set to 0 loses its pods.
+  On a single node the rollout order matters: with `maxSurge: 0, maxUnavailable: 1` (the lab values) the old pod stops first.
+- **Pass:** `verify.sh` prints `VERIFY PASSED`, every pod is Running or Completed, and the operator log shows no new `error`, `invalid` or `Forbidden` line after the sync.
+- **A line like `Deployment.apps "<name>" is invalid` or `failed to update Deployment`** means one overlay or strategy did not apply, and the operator **stopped reconciling the group it belongs to**
+  (other components then stay on the old version). Stop here, copy the log line, and go to "If it goes wrong" (C5).
+- Components with `replicaCount: 1` in the values and an HPA in the cluster: the HPA wins over `replicaCount` (live: `DESIRED 2`). `kubectl -n tsb get hpa` must show the min and max you set under `hpaSpec`.
+- The lab's `helm list` is not updated by this step. Run `SECRETS_MODE=keep ./record-in-helm.sh <env> <version>` once `verify.sh` passes (Helm gets the same values, revision +1).
+
+#### C4. Roll the new values through the versions
+
+The values now sit in every version folder. Check that they work across the whole upgrade and rollback path, one hop at a time, each with the procedure in section B
+(edit `active.yaml`, `./check-hop.sh <env>`, push, `argocd app diff mp`, sync, `verify.sh --wait`, `record-in-helm.sh`):
+
+| Hop | Extra checks for the values |
+|---|---|
+| to the patch version (for example 1.14.3005 -> 1.14.3012) | the diff is labels, the operator image and the version markers only. The values part of the CR must **not** change: if it does, a customization applies to one version only |
+| back to the first version | the diff is the reverse. The values part of the CR is unchanged |
+| down to 1.12.x | the 1.12 operator must accept every field of your values (it is older). Watch the operator log. `certIssuer` goes back to `selfSigned`. Anything 1.14 only in your values (a field added in 1.14) shows up here as `unknown field` or as a component that does not start |
+| forward again to 1.14.x | everything comes back, and `argocd app get mp` stays `Synced` for two minutes |
+
+After **each** hop, look at what the operator **left behind**. Argo CD does not prune, and the operator adds to some objects and never removes:
+
+```
+kubectl -n tsb get svc envoy -o jsonpath='{.metadata.annotations}'; echo                 # annotations of an older version still there? (seen: patch=3012 stayed after a rollback)
+kubectl -n tsb get deploy -o custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image,REPLICAS:.spec.replicas
+kubectl -n tsb get hpa
+```
+
+A Deployment is rebuilt completely by the operator at each reconcile, so an overlay that is gone from the CR disappears from it. A Service annotation, an HPA or a ConfigMap that
+the operator patches may keep an old value. Write down every leftover you find: it will exist in a real rollback too.
+
+#### C5. If it goes wrong
+
+| Symptom | Do |
+|---|---|
+| `test.sh` or `render.sh` fails (C1) | nothing reached Git: fix the values and render again |
+| `argocd app diff mp` shows more than the C1 diff | do not sync. The live CR differs from what you rendered: compare `kubectl diff` (C2) with `git diff` |
+| the operator logs `invalid` or `Forbidden` for a Deployment after the sync | `git revert <commit>`, push, `argocd app sync mp`. The operator resumes with the previous CR. Fix the field in the values file, test again from C1 |
+| a component is stuck `IN_PROGRESS` or a pod Pending | `kubectl -n tsb describe pod <pod>` (scheduling: single node, anti-affinity) and the operator log. Do not delete pods by hand before you read them |
+| the lab is half upgraded (some components on the old version) | the operator is stalled by one failing apply. The log line names the object. Revert the values commit and sync; it continues |
+| an image pull error after an image overlay | the image is missing from the registry or misspelled: `kubectl -n tsb describe pod <pod> \| grep -i image`. Revert, correct the overlay (C0), retest |
+| `helm list` shows another version than Argo CD | run `record-in-helm.sh <env> <version>` after `verify.sh` passes. It is only a record |
+
+The previous values are always in Git: `git revert` of the commit and one sync returns the lab to what it ran before. That is the whole rollback of a values change.
+
 ## Rollback
 
 Rolling back is the same operation as upgrading: set `version:` in `active.yaml` to an older version the hop rules allow, push, sync,
@@ -322,7 +440,15 @@ Rolling back is the same operation as upgrading: set `version:` in `active.yaml`
 - A render depends on the chart repo. `CHART_REPO` points at your mirror when the machine cannot reach `charts.dl.tetrate.io`.
 - Renders are identical with Helm 3 and Helm 4 (trailing blank lines are stripped), so any machine can run `render.sh`.
 - `apply-customization.sh` stops on a customization it does not understand (unknown type, a key other than `spec`, `secrets:`), instead of skipping it. A list in a customization is **appended**: do not repeat an entry the environment already has.
-- In the lab, the `kind` node is a single node: a required pod anti-affinity makes any second replica Pending, and a rolling update of a one-replica Deployment
+- In the lab, the `kind` node is a single node: a required pod anti-affinity makes any second replica Pending, and a default rolling update (new pod first) deadlocks.
+  The lab values therefore set `strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}` on apiServer, webUI and frontEnvoy, and pin the frontEnvoy
+  HPA (`hpaSpec.minReplicas: 1, maxReplicas: 1`), because the operator's HPA has `minReplicas: 2` and overrides `replicaCount`. **Never set `strategy.type: Recreate`**:
+  the live Deployments already carry rollingUpdate settings and the API server rejects the merge ("rollingUpdate: Forbidden"), which stalled the whole reconcile at a downgrade (`./test.sh` refuses it).
+  That is a lab limit, not a TSB problem.
+- **A rollback does not undo additive changes** on objects the operator patches rather than rebuilds. Seen in the lab: the Service annotation `patch=3012` stayed on the envoy Service after the CR
+  went back to 1.14.3005. Deployments are rebuilt (overlays disappear); Service annotations, HPAs and similar may keep a leftover. After a rollback, look for leftovers (section C4).
+- **One failing apply in the operator log stops the reconcile of its group.** Components in that group then stay on the old version while the CR already says the new one. After every sync, read
+  `kubectl -n tsb logs deploy/tsb-operator-management-plane | grep -i -E "error|invalid|forbidden"`.
   can deadlock (the new pod cannot schedule while the old one runs). That is a lab limit, not a TSB problem.
 
 ## Not verified
@@ -330,6 +456,7 @@ Rolling back is the same operation as upgrading: set `version:` in `active.yaml`
 Everything in `test.sh` runs locally, against the real charts for 1.12.8, 1.12.11, 1.14.3005 and 1.14.3012. **Nothing in section B has been run yet.** In particular:
 - the ApplicationSet fields `requeueAfterSeconds`, `preserveResourcesOnDeletion` and `goTemplate` were written for Argo CD 2.5+ but not tried on your Argo CD;
 - `verify.sh` was tried only against stubbed `kubectl` and `helm` output. It treats any phase except `FAILED` as good, because the healthy phase name was never seen;
+- section C (testing a changed values file) was written from what the lab showed, but its steps C2 (server-side dry run through the operator's webhook) and C4 (leftovers after each hop) have not been run;
 - you said the 1.14.3012 images are synced; the 1.12.8 component images are unchecked (`verify.sh` shows the tags in use);
 - whether the operator rewrites other fields of the CR in 1.14.3012 is unknown. The `certIssuer` rewrite was found on 1.14.3005 by watching the live CR;
 - whether the 1.12.x operators accept `podAnnotations`, `env` and Service `annotations` (the fields exist in the API version of that era, the operators themselves were not run), and whether the operator copies the markers into the Deployments and the Service;
