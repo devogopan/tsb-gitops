@@ -1,6 +1,8 @@
 # The Job runs in "preflight" and reaches Postgres only through the Kubernetes API (kubectl exec),
 # so TSB's NetworkPolicy does not matter and nothing runs in the "tsb" namespace.
-# If your Secret is not called postgres-credentials, change resourceNames here AND PG_SECRET in the cluster config.
+# The Postgres pod is in the namespace "datastores" on the lab (kind). The Job needs only pods and pods/exec there:
+# user, password and database come from the pod's own environment, so no Secret is read. If Postgres is in another
+# namespace, change the two "namespace: datastores" lines below AND POSTGRES_NAMESPACE in the cluster config.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -30,7 +32,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: backup-postgres
-  namespace: tsb
+  namespace: datastores
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -38,17 +40,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create"]
-  # exactly one Secret, by name
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames: ["postgres-credentials"]
-    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: backup-postgres
-  namespace: tsb
+  namespace: datastores
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: backup-postgres}
 subjects:
   - {kind: ServiceAccount, name: preflight-backup-postgres, namespace: preflight}

@@ -12,16 +12,12 @@ metadata:
   namespace: preflight
 data:
   CLUSTER_NAME: "in-cluster"
-  POSTGRES_NAMESPACE: "tsb"
-  # exactly ONE pod must match. Kubegres labels the primary replicationRole=primary.
-  POSTGRES_POD_SELECTOR: "app=tsb-postgres,replicationRole=primary"
+  POSTGRES_NAMESPACE: "datastores"
+  # exactly ONE pod must match. Lab: the StatefulSet pod postgres-0 (label app=postgres). Kubegres: app=tsb-postgres,replicationRole=primary
+  POSTGRES_POD_SELECTOR: "app=postgres"
   # empty = the first container of the pod (the second is postgres-exporter)
   POSTGRES_CONTAINER: ""
-  PG_USER: "tsb"
-  PG_DB: "tsb"
-  PG_SECRET: "postgres-credentials"
-  # the Secret has these keys: .pg_service.conf, config.yaml, embedded-postgres-password
-  PG_SECRET_KEY: "embedded-postgres-password"
+  # No user, database or password here: the Job reads POSTGRES_USER, POSTGRES_PASSWORD and POSTGRES_DB from the pod's own environment.
   # a folder on the backup volume, shared with backup-k8s-objects (which uses /backups/k8s)
   BACKUP_DIR: "/backups/postgres"
   KEEP_BACKUPS: "5"

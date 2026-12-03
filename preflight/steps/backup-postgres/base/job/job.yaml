@@ -30,13 +30,14 @@ spec:
               for t in kubectl jq base64 gzip zcat sha256sum du df; do
                 command -v "$t" >/dev/null || { echo "missing tool in image: $t"; exit 1; }
               done
-              REASONS=""; POD=""; CONT=""; FILE_PATH=""; SIZE=""; SHA=""; DBSIZE=""; USED_MB=""
+              REASONS=""; POD=""; CONT=""; PG_DB=""; FILE_PATH=""; SIZE=""; SHA=""; DBSIZE=""; USED_MB=""
               addr() { REASONS="${REASONS:+$REASONS; }$1"; echo "FAIL: $1"; }
-              echo "cluster=${CLUSTER_NAME} run=${RUN_ID} db=${PG_DB} user=${PG_USER} dir=${BACKUP_DIR} limit=${BACKUP_LIMIT_MB}MB"
+              echo "cluster=${CLUSTER_NAME} run=${RUN_ID} postgres=${POSTGRES_NAMESPACE} dir=${BACKUP_DIR} limit=${BACKUP_LIMIT_MB}MB"
 
-              # runs a command in the Postgres pod. The password goes in on stdin, never on a command line.
-              pgexec() { printf '%s\n' "$PW" | kubectl -n "$POSTGRES_NAMESPACE" exec -i "$POD" -c "$CONT" -- \
-                sh -c 'IFS= read -r PGPASSWORD; export PGPASSWORD; '"$1" sh "$PG_USER" "$PG_DB"; }
+              # runs a command in the Postgres pod. User, password and database come from the pod's OWN environment
+              # (POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB of the official postgres image), so this Job never reads or holds the password.
+              pgexec() { kubectl -n "$POSTGRES_NAMESPACE" exec "$POD" -c "$CONT" -- \
+                sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD"; '"$1"; }
 
               run_backup() {
                 # 0. the backup volume
@@ -55,17 +56,17 @@ spec:
                 [ -n "$CONT" ] || { addr "cannot read the container name of pod $POD"; return; }
                 echo "pod=$POD container=$CONT"
 
-                # 2. the password (one Secret, read by name)
-                SJSON="$(kubectl -n "$POSTGRES_NAMESPACE" get secret "$PG_SECRET" -o json 2>/dev/null)" || { addr "cannot read secret $PG_SECRET in $POSTGRES_NAMESPACE"; return; }
-                PW="$(printf '%s' "$SJSON" | jq -r --arg k "$PG_SECRET_KEY" '.data[$k] // empty' | base64 -d 2>/dev/null)"
-                if [ -z "$PW" ]; then
-                  addr "secret $PG_SECRET has no key '$PG_SECRET_KEY' (keys: $(printf '%s' "$SJSON" | jq -r '.data | keys | join(",")'))"
-                  return
+                # 2. user and database, read from the pod's own environment (no Secret, no password here)
+                PG_USER="$(kubectl -n "$POSTGRES_NAMESPACE" exec "$POD" -c "$CONT" -- printenv POSTGRES_USER 2>/dev/null)"
+                PG_DB="$(kubectl -n "$POSTGRES_NAMESPACE" exec "$POD" -c "$CONT" -- printenv POSTGRES_DB 2>/dev/null)"
+                if [ -z "$PG_USER" ] || [ -z "$PG_DB" ]; then
+                  addr "pod $POD has no POSTGRES_USER or POSTGRES_DB in its environment (is this the official postgres image?)"; return
                 fi
+                echo "database=$PG_DB user=$PG_USER (from the pod environment)"
 
                 # 3. room on the backup volume. The database size is a safe upper bound for the compressed dump.
-                DBSIZE="$(pgexec 'psql -U "$1" -d "$2" -tAc "select pg_database_size(current_database())"' 2>/dev/null)"
-                case "$DBSIZE" in ''|*[!0-9]*) addr "cannot read the size of database $PG_DB (wrong user, password or database?)"; return ;; esac
+                DBSIZE="$(pgexec 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select pg_database_size(current_database())"' 2>/dev/null)"
+                case "$DBSIZE" in ''|*[!0-9]*) addr "cannot read the size of database $PG_DB (wrong database or Postgres not ready?)"; return ;; esac
                 NEED_KB=$(( DBSIZE / 1024 + 1 ))
                 USED_KB="$(du -sk /backups | cut -f1)"; USED_MB=$(( USED_KB / 1024 ))
                 AVAIL_KB="$(df -Pk /backups | tail -1 | awk '{print $4}')"
@@ -77,8 +78,7 @@ spec:
                 # 4. dump, streamed out of the Postgres pod into the backup volume. Written as .part, renamed only when verified.
                 FILE="${PG_DB}-${RUN_ID}-$(date -u +%Y%m%dT%H%M%SZ).sql.gz"
                 PART="$BACKUP_DIR/$FILE.part"; ERRF="$(mktemp)"; RCF="$(mktemp)"
-                { pgexec 'exec pg_dump -U "$1" "$2"' 2>"$ERRF"; echo $? > "$RCF"; } | gzip > "$PART"
-                PW=""
+                { pgexec 'exec pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' 2>"$ERRF"; echo $? > "$RCF"; } | gzip > "$PART"
                 RC="$(cat "$RCF" 2>/dev/null || echo 99)"
                 [ ! -s "$ERRF" ] || { echo "pg_dump said:"; sed 's/^/  /' "$ERRF"; }
                 [ "$RC" = "0" ] || { rm -f "$PART"; addr "pg_dump through kubectl exec failed with exit code $RC"; return; }
