@@ -27,24 +27,7 @@ spec:
           hpaSpec:
             minReplicas: 1
             maxReplicas: 1
-        overlays:
-        - apiVersion: apps/v1
-          kind: Deployment
-          name: envoy
-          patches:
-          - path: spec.template.spec.containers.[name:envoy].image
-            value: localhost:5000/proxyv2:1.24.6-8001b87c44-distroless
-        - apiVersion: v1
-          kind: Service
-          name: envoy
-          patches:
-          - path: spec.ports.[name:https-ingress].nodePort
-            value: 32767
-        service:
-          type: LoadBalancer
-      port: 8443
     apiServer:
-      teamSyncSchedule: 0 * * * *
       kubeSpec:
         deployment:
           env:
@@ -55,47 +38,6 @@ spec:
             rollingUpdate:
               maxSurge: 0
               maxUnavailable: 1
-        overlays:
-        - apiVersion: extensions/v1beta1
-          kind: Deployment
-          name: tsb
-          patches:
-          - path: spec.template.spec.containers.[name:tsb].livenessProbe.initialDelaySeconds
-            value: 30
-          - path: spec.template.spec.containers.[name:tsb].livenessProbe.timeoutSeconds
-            value: 10
-          - path: spec.template.spec.containers.[name:tsb].readinessProbe.initialDelaySeconds
-            value: 30
-          - path: spec.template.spec.containers.[name:tsb].readinessProbe.timeoutSeconds
-            value: 10
-          - path: spec.template.spec.containers.[name:tsb].args[-1]
-            value: --max-grpc-stream-msg-size=419430400
-          - path: spec.template.spec.containers.[name:tsb].args[-1]
-            value: --db-connection-idle-max=20
-          - path: spec.template.spec.containers.[name:tsb].args[-1]
-            value: --configwatch-cluster-debounce-interval=10s
-          - path: spec.template.spec.containers.[name:tsb].args[-1]
-            value: --configwatch-cluster-subscriber-chan-size=50
-          - path: spec.template.spec.containers.[name:tsb].args[-1]
-            value: --configwatch-cluster-debounce-chan-size=100
-    gitops:
-      batchWindow: 1s
-      enabled: true
-      managementplaneRequestTimeout: 25s
-      reconcileInterval: 600s
-      webhookTimeout: 30s
-    n2ac:
-      server:
-        kubeSpec:
-          deployment:
-            replicaCount: 1
-          overlays:
-          - apiVersion: apps/v1
-            kind: Deployment
-            name: n2ac
-            patches:
-            - path: spec.replicas
-              value: 0
     webUI:
       kubeSpec:
         deployment:
@@ -104,66 +46,6 @@ spec:
             rollingUpdate:
               maxSurge: 0
               maxUnavailable: 1
-    oap:
-      kubeSpec:
-        deployment:
-          replicaCount: 1
-        overlays:
-        - apiVersion: apps/v1
-          kind: Deployment
-          name: oap
-          patches:
-          - path: spec.template.spec.containers.[name:oap].env[name:SW_NAMESPACE].value
-            value: skywalking-oce-np-os-01
-      retentionPeriodDays: 2
-      storageIndexMergingEnabled: true
-      storageSpecificIndexSettings:
-      - indexName: metrics-all
-        numberOfReplicas: 1
-        numberOfShards: 1
-      - indexName: records-all
-        numberOfReplicas: 1
-        numberOfShards: 1
-      - indexName: log
-        numberOfReplicas: 1
-        numberOfShards: 1
-      - indexName: zipkin_span
-        numberOfReplicas: 1
-        numberOfShards: 1
-    xcp:
-      centralAuthModes:
-        jwt: true
-      configProtection: {}
-      kubeSpec:
-        deployment:
-          replicaCount: 1
-        overlays:
-        - apiVersion: install.xcp.tetrate.io/v1alpha1
-          kind: CentralXcp
-          name: central-xcp
-          patches:
-          - path: spec.components.centralServer.kubeSpec.overlays
-            value:
-            - apiVersion: apps/v1
-              kind: Deployment
-              name: central
-              patches:
-              - path: spec.template.spec.containers[name:central].env[-1]
-                value:
-                  name: KUBE_CLIENT_QPS
-                  value: "100"
-              - path: spec.template.spec.containers[name:central].env[-1]
-                value:
-                  name: KUBE_CLIENT_BURST
-                  value: "200"
-              - path: spec.template.spec.containers[name:central].env[-1]
-                value:
-                  name: MAX_MULTICLUSTER_CONFIG_GOROUTINES
-                  value: "300"
-              - path: spec.template.spec.containers.[name:central].env[-1]
-                value:
-                  name: MAX_GRPC_MSG_SIZE
-                  value: "314572800"
   organization: tetrate
   certIssuer:
     selfSigned: {}
@@ -180,4 +62,3 @@ spec:
       port: 9200
       protocol: http
       version: 7
-      retentionPeriodDays: 2

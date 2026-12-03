@@ -95,7 +95,7 @@ spec:
             name: n2ac
             patches:
             - path: spec.replicas
-              value: 0
+              value: 1
     webUI:
       kubeSpec:
         deployment:
