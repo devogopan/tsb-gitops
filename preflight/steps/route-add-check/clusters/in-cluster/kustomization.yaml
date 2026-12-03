@@ -5,3 +5,12 @@ resources:
   - ../../base/job
   - ../../shared
   - config.yaml
+# The route the Job adds and removes: static manifests, mounted into the Job at /route.
+configMapGenerator:
+  - name: route-add-check-routes
+    namespace: preflight
+    files:
+      - route/13-istio-gateway.yaml
+      - route/14-istio-virtualservice.yaml
+generatorOptions:
+  disableNameSuffixHash: true

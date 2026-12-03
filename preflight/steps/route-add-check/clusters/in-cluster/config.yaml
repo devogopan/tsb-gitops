@@ -1,12 +1,15 @@
 # Settings for ONE cluster. The folder name must be the cluster's NAME in Argo CD (`argocd cluster list`).
-# This step ADDS NOTHING. The route is added by Git + Argo CD (sync the Application route-<ROUTE_NAME>, or merge a new folder in
-# config/routes/). The Job waits for the objects to appear (up to WAIT_MAX_SECONDS), then follows the route through the chain and curls it:
-#   1 Argo CD applied   the Gateway (GW_NS) and the VirtualService (VS_NS) of the route exist
-#   2 TSB pushed        generated copies "<name>-<hash>" exist in TSB_NS
-#   3 XCP delivered     generated copies exist in XCP_NS (the VirtualService carries the labels xcp.tetrate.io/name=td-<VS_NAME>,
-#                       xcp.tetrate.io/namespace=<VS_NS>) and its hosts contain HOST
-#   4 curl              https://HOST:GATEWAY_PORT URL_PATH through the gateway Service ClusterIP (--resolve, no DNS needed) answers EXPECT_STATUS
-# The creation time of every object is recorded, so the evidence shows how long each hop took.
+# The Job ADDS the route itself and REMOVES it afterwards, so it can run again and again. The route is the static manifests in
+# route/ (a copy of config/routes/zbin-9, mounted into the Job). It is NOT applied by Argo CD: leave the Application route-zbin-9 unsynced.
+# The names below must equal the names in route/*.yaml.
+#   0 clean start      an old copy of the route is deleted first, and the Job waits until the TSB and XCP copies are gone
+#   1 apply            kubectl apply of route/ (Gateway in GW_NS, VirtualService in VS_NS). The clock starts here
+#   2 TSB pushed       generated copies "<name>-<hash>" exist in TSB_NS
+#   3 XCP delivered    generated copies exist in XCP_NS (the VirtualService carries the labels xcp.tetrate.io/name=td-<VS_NAME>,
+#                      xcp.tetrate.io/namespace=<VS_NS>) and its hosts contain HOST
+#   4 curl             https://HOST:GATEWAY_PORT URL_PATH through the gateway Service ClusterIP (--resolve, no DNS needed) answers EXPECT_STATUS
+#   5 clean up         the route is deleted again (CLEANUP "true"). "false" leaves it, for showing it by hand; the next run cleans it
+# Seconds from the apply to each hop are recorded. The removal is not timed.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -27,5 +30,7 @@ data:
   GATEWAY_PORT: "443"
   URL_PATH: "/get"
   EXPECT_STATUS: "200"
-  WAIT_MAX_SECONDS: "900"
-  POLL_SECONDS: "5"
+  WAIT_MAX_SECONDS: "300"
+  CLEAN_WAIT_SECONDS: "120"
+  CLEANUP: "true"
+  POLL_SECONDS: "2"

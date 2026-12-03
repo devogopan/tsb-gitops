@@ -33,84 +33,111 @@ spec:
               for t in kubectl jq curl date sed; do
                 command -v "$t" >/dev/null || { echo "missing tool in image: $t"; exit 1; }
               done
-              REASONS=""; T_GW=""; T_VS=""; T_TSB_GW=""; T_TSB_VS=""; T_XCP_GW=""; T_XCP_VS=""; T_TD_GW=""; T_TD_VS=""; CURL_STATUS=""; SECS_CURL=""
+              REASONS=""; S_TSB_GW=""; S_TSB_VS=""; S_XCP_GW=""; S_XCP_VS=""; S_CURL=""; CURL_STATUS=""; TD="no"; CLEANED=""; T0=""
               addr() { REASONS="${REASONS:+$REASONS; }$1"; echo "FAIL: $1"; }
               now() { date -u +%s; }
-              epoch() { date -u -d "$(printf '%s' "$1" | sed 's/T/ /; s/Z$//')" +%s 2>/dev/null || echo ""; }
-              END=$(( $(now) + WAIT_MAX_SECONDS ))
-              OUT=""
-              # poll <description> <function and args...>: repeats until the function prints something, or the overall deadline passes
+              el() { echo $(( $(now) - T0 )); }
+              GW=gateways.networking.istio.io; VS=virtualservices.networking.istio.io
+              # the generated copies are called "<name>-<hex hash>": print the names found
+              copy_names() { kubectl -n "$2" get "$1" -o json | jq -r --arg b "$3" '[.items[] | select(.metadata.name | test("^" + $b + "-[0-9a-f]+$")) | .metadata.name] | join(",")'; }
+              # the XCP VirtualService: found by its labels, and its hosts must contain HOST
+              xcp_vs() { kubectl -n "$XCP_NS" get "$VS" -l "xcp.tetrate.io/name=td-${VS_NAME},xcp.tetrate.io/namespace=${VS_NS}" -o json | jq -r --arg h "$HOST" '[.items[] | select(.spec.hosts | index($h)) | .metadata.name] | join(",")'; }
+              # poll <seconds> <description> <function and args...>: until the function prints something (OUT), or the time is over
               poll() {
-                desc="$1"; shift; first=1
+                lim=$(( $(now) + $1 )); desc="$2"; shift 2; first=1
                 while :; do
                   OUT="$("$@" 2>/dev/null)"
-                  if [ -n "$OUT" ]; then echo "found: $desc ($OUT)"; return 0; fi
-                  [ "$(now)" -lt "$END" ] || { echo "timeout waiting for: $desc"; return 1; }
+                  [ -z "$OUT" ] || { echo "found: $desc ($OUT)"; return 0; }
+                  [ "$(now)" -lt "$lim" ] || { echo "timeout waiting for: $desc"; return 1; }
                   [ "$first" = 1 ] && echo "waiting for: $desc"; first=0
                   sleep "$POLL_SECONDS"
                 done
               }
-              created() { kubectl -n "$2" get "$1" "$3" -o jsonpath='{.metadata.creationTimestamp}'; }
-              # a generated copy is called "<name>-<hex hash>": print its creationTimestamp
-              copy_created() { kubectl -n "$2" get "$1" -o json | jq -r --arg b "$3" '[.items[] | select(.metadata.name | test("^" + $b + "-[0-9a-f]+$")) | .metadata.creationTimestamp] | first // empty'; }
-              # the XCP VirtualService: found by its labels, and its hosts must contain HOST
-              xcp_vs_created() { kubectl -n "$XCP_NS" get virtualservices.networking.istio.io -l "xcp.tetrate.io/name=td-${VS_NAME},xcp.tetrate.io/namespace=${VS_NS}" -o json | jq -r --arg h "$HOST" '[.items[] | select(.spec.hosts | index($h)) | .metadata.creationTimestamp] | first // empty'; }
-              delta() { a="$(epoch "$1")"; b="$(epoch "$2")"; if [ -n "$a" ] && [ -n "$b" ]; then echo "+$(( b - a ))s"; else echo "?"; fi; }
-              GW=gateways.networking.istio.io; VS=virtualservices.networking.istio.io
+              # wait_gone <seconds> <function and args...>: until the function prints nothing
+              wait_gone() {
+                lim=$(( $(now) + $1 )); shift
+                while :; do
+                  OUT="$("$@" 2>/dev/null)"
+                  [ -n "$OUT" ] || return 0
+                  [ "$(now)" -lt "$lim" ] || return 1
+                  sleep "$POLL_SECONDS"
+                done
+              }
+              any_copy() { a="$(copy_names "$GW" "$TSB_NS" "$GW_NAME")$(copy_names "$VS" "$TSB_NS" "$VS_NAME")$(copy_names "$GW" "$XCP_NS" "$GW_NAME")$(xcp_vs)"; printf '%s' "$a"; }
+              remove_route() {
+                kubectl -n "$GW_NS" delete "$GW" "$GW_NAME" --ignore-not-found >/dev/null 2>&1
+                kubectl -n "$VS_NS" delete "$VS" "$VS_NAME" --ignore-not-found >/dev/null 2>&1
+              }
 
               run_check() {
-                echo "cluster=${CLUSTER_NAME} run=${RUN_ID} route=${ROUTE_NAME} host=${HOST} wait<=${WAIT_MAX_SECONDS}s"
-                echo "(this step adds nothing: add the route with Git + Argo CD, e.g. argocd app sync route-${ROUTE_NAME})"
+                echo "cluster=${CLUSTER_NAME} run=${RUN_ID} route=${ROUTE_NAME} host=${HOST} wait<=${WAIT_MAX_SECONDS}s cleanup=${CLEANUP}"
 
-                # 1. Argo CD applied the route
-                poll "Gateway ${GW_NS}/${GW_NAME}" created "$GW" "$GW_NS" "$GW_NAME" || { addr "Gateway ${GW_NS}/${GW_NAME} did not appear (is the Application route-${ROUTE_NAME} synced?)"; return; }
-                T_GW="$OUT"
-                poll "VirtualService ${VS_NS}/${VS_NAME}" created "$VS" "$VS_NS" "$VS_NAME" || { addr "VirtualService ${VS_NS}/${VS_NAME} did not appear"; return; }
-                T_VS="$OUT"
+                # 0. clean start: an old copy of the route would make the timing and the checks meaningless
+                if [ -n "$(kubectl -n "$GW_NS" get "$GW" "$GW_NAME" -o name 2>/dev/null)$(kubectl -n "$VS_NS" get "$VS" "$VS_NAME" -o name 2>/dev/null)$(any_copy)" ]; then
+                  echo "an old copy of the route exists: removing it first"
+                  remove_route
+                  wait_gone "$CLEAN_WAIT_SECONDS" any_copy || { addr "the old TSB or XCP copies of the route did not disappear within ${CLEAN_WAIT_SECONDS}s (${OUT})"; return; }
+                fi
+
+                # 1. add the route (static manifests mounted at /route). The clock starts here.
+                T0="$(now)"
+                kubectl apply -f /route/ || { addr "kubectl apply of the route failed (see above)"; return; }
+                echo "applied: Gateway ${GW_NS}/${GW_NAME}, VirtualService ${VS_NS}/${VS_NAME}"
 
                 # 2. TSB pushed it (generated copies in the tsb namespace)
-                poll "TSB copy of the Gateway in ${TSB_NS}" copy_created "$GW" "$TSB_NS" "$GW_NAME" || { addr "no generated copy of ${GW_NAME} in ${TSB_NS}: TSB did not take the Gateway"; return; }
-                T_TSB_GW="$OUT"
-                poll "TSB copy of the VirtualService in ${TSB_NS}" copy_created "$VS" "$TSB_NS" "$VS_NAME" || { addr "no generated copy of ${VS_NAME} in ${TSB_NS}: TSB did not take the VirtualService"; return; }
-                T_TSB_VS="$OUT"
+                poll "$WAIT_MAX_SECONDS" "TSB copy of the Gateway in ${TSB_NS}" copy_names "$GW" "$TSB_NS" "$GW_NAME" || { addr "no generated copy of ${GW_NAME} in ${TSB_NS}: TSB did not take the Gateway"; return; }
+                S_TSB_GW="$(el)"
+                poll "$WAIT_MAX_SECONDS" "TSB copy of the VirtualService in ${TSB_NS}" copy_names "$VS" "$TSB_NS" "$VS_NAME" || { addr "no generated copy of ${VS_NAME} in ${TSB_NS}: TSB did not take the VirtualService"; return; }
+                S_TSB_VS="$(el)"
 
                 # 3. XCP delivered it (generated copies in istio-system)
-                poll "XCP copy of the Gateway in ${XCP_NS}" copy_created "$GW" "$XCP_NS" "$GW_NAME" || { addr "no generated copy of ${GW_NAME} in ${XCP_NS}: XCP did not deliver the Gateway"; return; }
-                T_XCP_GW="$OUT"
-                poll "XCP VirtualService for ${HOST} in ${XCP_NS}" xcp_vs_created || { addr "no XCP VirtualService for ${HOST} in ${XCP_NS}"; return; }
-                T_XCP_VS="$OUT"
-                # the td- objects are informational (one quick look, never a failure)
-                T_TD_GW="$(created "$GW" "$GW_NS" "td-${GW_NAME}" 2>/dev/null || true)"
-                T_TD_VS="$(created "$VS" "$VS_NS" "td-${VS_NAME}" 2>/dev/null || true)"
+                poll "$WAIT_MAX_SECONDS" "XCP copy of the Gateway in ${XCP_NS}" copy_names "$GW" "$XCP_NS" "$GW_NAME" || { addr "no generated copy of ${GW_NAME} in ${XCP_NS}: XCP did not deliver the Gateway"; return; }
+                S_XCP_GW="$(el)"
+                poll "$WAIT_MAX_SECONDS" "XCP VirtualService for ${HOST} in ${XCP_NS}" xcp_vs || { addr "no XCP VirtualService for ${HOST} in ${XCP_NS}"; return; }
+                S_XCP_VS="$(el)"
 
                 # 4. curl through the gateway Service (ClusterIP), host and SNI from --resolve. Envoy needs a moment after XCP, so retry.
                 IP="$(kubectl -n "$GATEWAY_SVC_NS" get svc "$GATEWAY_SVC" -o jsonpath='{.spec.clusterIP}' 2>/dev/null)"
                 [ -n "$IP" ] || { addr "cannot read the Service ${GATEWAY_SVC_NS}/${GATEWAY_SVC}"; return; }
                 echo "curl https://${HOST}:${GATEWAY_PORT}${URL_PATH} via ${GATEWAY_SVC} ${IP}"
+                lim=$(( $(now) + WAIT_MAX_SECONDS ))
                 while :; do
                   CURL_STATUS="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 --resolve "${HOST}:${GATEWAY_PORT}:${IP}" "https://${HOST}:${GATEWAY_PORT}${URL_PATH}" 2>/dev/null || true)"
                   [ "$CURL_STATUS" = "$EXPECT_STATUS" ] && break
-                  [ "$(now)" -lt "$END" ] || break
+                  [ "$(now)" -lt "$lim" ] || break
                   echo "  status ${CURL_STATUS:-none}, retry"; sleep "$POLL_SECONDS"
                 done
                 [ "$CURL_STATUS" = "$EXPECT_STATUS" ] || { addr "curl answered '${CURL_STATUS:-no answer}', expected ${EXPECT_STATUS}"; return; }
-                e="$(epoch "$T_GW")"; [ -z "$e" ] || SECS_CURL=$(( $(now) - e ))
-                echo "timeline (creation times): original ${T_GW} | tsb copy ${T_TSB_GW} $(delta "$T_GW" "$T_TSB_GW") | xcp gateway ${T_XCP_GW} $(delta "$T_GW" "$T_XCP_GW") | xcp virtualservice ${T_XCP_VS} $(delta "$T_GW" "$T_XCP_VS") | td gateway ${T_TD_GW:-none}"
-                echo "PASS: ${HOST} answers ${CURL_STATUS}, ${SECS_CURL:-?}s after the Gateway was created"
+                S_CURL="$(el)"
+                [ -z "$(kubectl -n "$GW_NS" get "$GW" "td-${GW_NAME}" -o name 2>/dev/null)" ] || TD="yes"
+                echo "timeline (seconds after the apply): TSB gateway copy ${S_TSB_GW}s, TSB virtualservice copy ${S_TSB_VS}s, XCP gateway ${S_XCP_GW}s, XCP virtualservice ${S_XCP_VS}s, curl ${CURL_STATUS} at ${S_CURL}s (td- gateway: ${TD})"
+                echo "PASS: ${HOST} answers ${CURL_STATUS}, ${S_CURL}s after the route was added"
               }
               run_check
+
+              # 5. clean up, always (also after a failure), so the next run starts clean. The removal is not timed.
+              if [ "$CLEANUP" = "true" ]; then
+                remove_route
+                if wait_gone "$CLEAN_WAIT_SECONDS" any_copy; then CLEANED="complete"; echo "cleanup: route and its copies are gone"
+                else CLEANED="incomplete"; echo "WARN: cleanup incomplete after ${CLEAN_WAIT_SECONDS}s: ${OUT}"; fi
+              else CLEANED="skipped (CLEANUP=false)"; echo "cleanup skipped: the route stays"; fi
 
               STATUS=success; [ -z "$REASONS" ] || STATUS=failed
               NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
               kubectl -n preflight get configmap "$CM" >/dev/null 2>&1 || kubectl -n preflight create configmap "$CM" >/dev/null
               kubectl -n preflight patch configmap "$CM" --type merge -p "$(jq -n \
                 --arg s "$STATUS" --arg c "$CLUSTER_NAME" --arg rn "$ROUTE_NAME" --arg h "$HOST" \
-                --arg g "$T_GW" --arg v "$T_VS" --arg tg "$T_TSB_GW" --arg tv "$T_TSB_VS" --arg xg "$T_XCP_GW" --arg xv "$T_XCP_VS" \
-                --arg dg "$T_TD_GW" --arg dv "$T_TD_VS" --arg cs "$CURL_STATUS" --arg sc "$SECS_CURL" --arg r "$REASONS" --arg t "$NOW" \
-                '{data:{"route-add-check":$s,"route-add-check.cluster":$c,"route-add-check.route":$rn,"route-add-check.host":$h,"route-add-check.gatewayCreated":$g,"route-add-check.virtualServiceCreated":$v,"route-add-check.tsbGatewayCopyCreated":$tg,"route-add-check.tsbVirtualServiceCopyCreated":$tv,"route-add-check.xcpGatewayCopyCreated":$xg,"route-add-check.xcpVirtualServiceCreated":$xv,"route-add-check.tdGatewayCreated":$dg,"route-add-check.tdVirtualServiceCreated":$dv,"route-add-check.curlStatus":$cs,"route-add-check.secondsGatewayToCurl":$sc,"route-add-check.reason":$r,"route-add-check.completedAt":$t}}')" \
+                --arg tg "$S_TSB_GW" --arg tv "$S_TSB_VS" --arg xg "$S_XCP_GW" --arg xv "$S_XCP_VS" --arg td "$TD" \
+                --arg cs "$CURL_STATUS" --arg sc "$S_CURL" --arg cl "$CLEANED" --arg r "$REASONS" --arg t "$NOW" \
+                '{data:{"route-add-check":$s,"route-add-check.cluster":$c,"route-add-check.route":$rn,"route-add-check.host":$h,"route-add-check.secondsToTsbGatewayCopy":$tg,"route-add-check.secondsToTsbVirtualServiceCopy":$tv,"route-add-check.secondsToXcpGateway":$xg,"route-add-check.secondsToXcpVirtualService":$xv,"route-add-check.tdGatewayExists":$td,"route-add-check.curlStatus":$cs,"route-add-check.secondsToCurl":$sc,"route-add-check.cleanup":$cl,"route-add-check.reason":$r,"route-add-check.completedAt":$t}}')" \
                 || { echo "could not write evidence"; exit 1; }
               echo "RESULT: $STATUS"
               [ "$STATUS" = "success" ] || exit 1
+          volumeMounts:
+            - {name: route, mountPath: /route, readOnly: true}
           resources:
             requests: {cpu: "50m", memory: "64Mi"}
             limits: {cpu: "500m", memory: "256Mi"}
+      volumes:
+        - name: route
+          configMap: {name: route-add-check-routes}

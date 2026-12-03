@@ -1,5 +1,6 @@
-# Read-only. The Job reads Gateways, VirtualServices and one Service in several namespaces (tier2, app-httpbin, tsb, istio-system),
-# so it needs a ClusterRole with get and list only. It writes only its evidence ConfigMap, in preflight.
+# The Job adds and deletes ONE Gateway (namespace tier2) and ONE VirtualService (namespace app-httpbin): a Role in each of those two
+# namespaces, nothing else is writable. It only reads (ClusterRole: get and list) Gateways and VirtualServices in tsb and istio-system
+# and one Service. It writes its evidence ConfigMap in preflight. If the route lives in other namespaces, change the two Roles.
 # The AppProject must allow ClusterRole and ClusterRoleBinding (argocd-config/appproject-tsb.yaml).
 apiVersion: v1
 kind: ServiceAccount
@@ -43,5 +44,43 @@ kind: ClusterRoleBinding
 metadata:
   name: preflight-route-add-check
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: preflight-route-add-check}
+subjects:
+  - {kind: ServiceAccount, name: preflight-route-add-check, namespace: preflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: route-add-check-gateway
+  namespace: tier2
+rules:
+  - apiGroups: ["networking.istio.io"]
+    resources: ["gateways"]
+    verbs: ["get", "list", "create", "patch", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: route-add-check-gateway
+  namespace: tier2
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: route-add-check-gateway}
+subjects:
+  - {kind: ServiceAccount, name: preflight-route-add-check, namespace: preflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: route-add-check-virtualservice
+  namespace: app-httpbin
+rules:
+  - apiGroups: ["networking.istio.io"]
+    resources: ["virtualservices"]
+    verbs: ["get", "list", "create", "patch", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: route-add-check-virtualservice
+  namespace: app-httpbin
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: route-add-check-virtualservice}
 subjects:
   - {kind: ServiceAccount, name: preflight-route-add-check, namespace: preflight}
