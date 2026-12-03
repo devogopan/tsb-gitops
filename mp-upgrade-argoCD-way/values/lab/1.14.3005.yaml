@@ -127,6 +127,11 @@ spec:
       kubeSpec:
         deployment:
           replicaCount: 1
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
         overlays:
           - apiVersion: apps/v1
             kind: Deployment
@@ -156,6 +161,11 @@ spec:
       kubeSpec:
         deployment:
           replicaCount: 1
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
         overlays:
           - apiVersion: install.xcp.tetrate.io/v1alpha1
             kind: CentralXcp
@@ -183,6 +193,30 @@ spec:
                         value:
                           name: MAX_GRPC_MSG_SIZE
                           value: "314572800"
+    iamServer:
+      kubeSpec:
+        deployment:
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+    mpc:
+      kubeSpec:
+        deployment:
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+    collector:
+      kubeSpec:
+        deployment:
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
   organization: tetrate
   certIssuer:
     tsbCerts: {}

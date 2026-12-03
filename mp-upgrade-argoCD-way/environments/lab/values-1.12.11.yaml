@@ -46,6 +46,46 @@ spec:
             rollingUpdate:
               maxSurge: 0
               maxUnavailable: 1
+    iamServer:
+      kubeSpec:
+        deployment:
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+    mpc:
+      kubeSpec:
+        deployment:
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+    collector:
+      kubeSpec:
+        deployment:
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+    oap:
+      kubeSpec:
+        deployment:
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+    xcp:
+      kubeSpec:
+        deployment:
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
   organization: tetrate
   certIssuer:
     selfSigned: {}

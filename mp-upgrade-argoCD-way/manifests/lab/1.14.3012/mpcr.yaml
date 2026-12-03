@@ -54,6 +54,14 @@ spec:
           - path: spec.template.spec.containers.[name:tsb].args[-1]
             value: --configwatch-cluster-debounce-chan-size=100
       teamSyncSchedule: 0 * * * *
+    collector:
+      kubeSpec:
+        deployment:
+          strategy:
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+            type: RollingUpdate
     frontEnvoy:
       kubeSpec:
         deployment:
@@ -92,9 +100,25 @@ spec:
       managementplaneRequestTimeout: 25s
       reconcileInterval: 600s
       webhookTimeout: 30s
+    iamServer:
+      kubeSpec:
+        deployment:
+          strategy:
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+            type: RollingUpdate
     internalCertProvider:
       certManager:
         managed: EXTERNAL
+    mpc:
+      kubeSpec:
+        deployment:
+          strategy:
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+            type: RollingUpdate
     n2ac:
       server:
         kubeSpec:
@@ -111,6 +135,11 @@ spec:
       kubeSpec:
         deployment:
           replicaCount: 1
+          strategy:
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+            type: RollingUpdate
         overlays:
         - apiVersion: apps/v1
           kind: Deployment
@@ -150,6 +179,11 @@ spec:
       kubeSpec:
         deployment:
           replicaCount: 1
+          strategy:
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: 1
+            type: RollingUpdate
         overlays:
         - apiVersion: install.xcp.tetrate.io/v1alpha1
           kind: CentralXcp

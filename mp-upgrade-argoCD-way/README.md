@@ -71,7 +71,7 @@ vi environments/lab/active.yaml        # version: 1.14.3012        (the only lin
 git add -A . && git commit -m "lab: 1.14.3012" && git push
 # the ApplicationSet re-reads Git every minute, then:
 argocd app diff mp                     # review exactly what changes
-argocd app sync mp                     # no --prune
+argocd app sync mp --retry-limit 2 --retry-backoff-duration 60s                     # no --prune
 ./verify.sh lab --wait 900             # waits until the real components are up on that version
 SECRETS_MODE=keep ./record-in-helm.sh lab 1.14.3012      # helm list shows it
 ./verify.sh lab
@@ -361,7 +361,7 @@ kubectl diff -f manifests/<env>/<active version>/mpcr.yaml
 ```
 git add -A . && git commit -m "<env>: values change" && git push        # push from the machine that has the repo; the Application reads GitHub
 sleep 70; argocd app diff mp                                              # must equal the C1 diff of mpcr.yaml, and nothing else
-argocd app sync mp                                                        # no --prune
+argocd app sync mp --retry-limit 2 --retry-backoff-duration 60s     # no --prune. Retries a failed sync after 1 min (the first CR apply can be rejected by the old operator webhook, see "Rules and traps")
 kubectl -n tsb logs deploy/tsb-operator-management-plane -f | grep -i -E "error|invalid|forbidden"     # leave it running in a second terminal
 ./verify.sh <env> --wait 900
 ```
@@ -440,7 +440,7 @@ git add -A . && git commit -m "lab: <version> <variant>" && git push      # comm
 
 # 4. look at what will change, then apply
 sleep 70; argocd app diff mp                     # compare with "Expect" below
-argocd app sync mp
+argocd app sync mp --retry-limit 2 --retry-backoff-duration 60s
 
 # 5. verify
 ./verify.sh lab --wait 900
@@ -492,6 +492,7 @@ Rolling back is the same operation as upgrading: set `version:` in `active.yaml`
 
 ## Rules and traps
 
+- The first sync of a version change can fail on the ManagementPlane: Argo CD applies the operator Deployment and the CR in the same second, so the OLD operator's webhook may validate the new CR (seen at 1.12.11 to 1.14.3005: "invalid CertIssuer.Issuer: value is required"). A second sync after the new operator is ready passes. `--retry-limit 2 --retry-backoff-duration 60s` does that automatically. Lab only: the iamServer, mpc, collector, oap and xcp components also carry the RollingUpdate maxSurge 0 strategy, or their new pods stay Pending on the single node.
 - `helm list` is a record that **you** update with `record-in-helm.sh <env> <version>`. The truth is the image tags in the cluster (`./verify.sh`).
 - `record-in-helm.sh` refuses unless `active.yaml` already says that version, the Application is Synced and Healthy, the live operator is that version,
   and every Secret of the current release is annotated `keep` (or given in `SECRETS_VALUES`). A real `helm upgrade --no-hooks --take-ownership` follows with the same values Argo CD used.
