@@ -1,0 +1,116 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: route-add-check
+  namespace: preflight
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+    # Job pod templates are immutable. Apply this hook normally so the old Job is replaced.
+    argocd.argoproj.io/sync-options: ServerSideApply=false
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: preflight-route-add-check
+      containers:
+        - name: check
+          image: docker.io/alpine/k8s:1.34.13
+          envFrom:
+            - configMapRef: {name: route-add-check-shared}    # shared: RUN_ID
+            - configMapRef: {name: route-add-check-cluster}   # this cluster: route, objects, gateway
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              CM="preflight-${RUN_ID}"
+              for t in kubectl jq curl date sed; do
+                command -v "$t" >/dev/null || { echo "missing tool in image: $t"; exit 1; }
+              done
+              REASONS=""; T_GW=""; T_VS=""; T_TSB_GW=""; T_TSB_VS=""; T_XCP_GW=""; T_XCP_VS=""; T_TD_GW=""; T_TD_VS=""; CURL_STATUS=""; SECS_CURL=""
+              addr() { REASONS="${REASONS:+$REASONS; }$1"; echo "FAIL: $1"; }
+              now() { date -u +%s; }
+              epoch() { date -u -d "$(printf '%s' "$1" | sed 's/T/ /; s/Z$//')" +%s 2>/dev/null || echo ""; }
+              END=$(( $(now) + WAIT_MAX_SECONDS ))
+              OUT=""
+              # poll <description> <function and args...>: repeats until the function prints something, or the overall deadline passes
+              poll() {
+                desc="$1"; shift; first=1
+                while :; do
+                  OUT="$("$@" 2>/dev/null)"
+                  if [ -n "$OUT" ]; then echo "found: $desc ($OUT)"; return 0; fi
+                  [ "$(now)" -lt "$END" ] || { echo "timeout waiting for: $desc"; return 1; }
+                  [ "$first" = 1 ] && echo "waiting for: $desc"; first=0
+                  sleep "$POLL_SECONDS"
+                done
+              }
+              created() { kubectl -n "$2" get "$1" "$3" -o jsonpath='{.metadata.creationTimestamp}'; }
+              # a generated copy is called "<name>-<hex hash>": print its creationTimestamp
+              copy_created() { kubectl -n "$2" get "$1" -o json | jq -r --arg b "$3" '[.items[] | select(.metadata.name | test("^" + $b + "-[0-9a-f]+$")) | .metadata.creationTimestamp] | first // empty'; }
+              # the XCP VirtualService: found by its labels, and its hosts must contain HOST
+              xcp_vs_created() { kubectl -n "$XCP_NS" get virtualservices.networking.istio.io -l "xcp.tetrate.io/name=td-${VS_NAME},xcp.tetrate.io/namespace=${VS_NS}" -o json | jq -r --arg h "$HOST" '[.items[] | select(.spec.hosts | index($h)) | .metadata.creationTimestamp] | first // empty'; }
+              delta() { a="$(epoch "$1")"; b="$(epoch "$2")"; if [ -n "$a" ] && [ -n "$b" ]; then echo "+$(( b - a ))s"; else echo "?"; fi; }
+              GW=gateways.networking.istio.io; VS=virtualservices.networking.istio.io
+
+              run_check() {
+                echo "cluster=${CLUSTER_NAME} run=${RUN_ID} route=${ROUTE_NAME} host=${HOST} wait<=${WAIT_MAX_SECONDS}s"
+                echo "(this step adds nothing: add the route with Git + Argo CD, e.g. argocd app sync route-${ROUTE_NAME})"
+
+                # 1. Argo CD applied the route
+                poll "Gateway ${GW_NS}/${GW_NAME}" created "$GW" "$GW_NS" "$GW_NAME" || { addr "Gateway ${GW_NS}/${GW_NAME} did not appear (is the Application route-${ROUTE_NAME} synced?)"; return; }
+                T_GW="$OUT"
+                poll "VirtualService ${VS_NS}/${VS_NAME}" created "$VS" "$VS_NS" "$VS_NAME" || { addr "VirtualService ${VS_NS}/${VS_NAME} did not appear"; return; }
+                T_VS="$OUT"
+
+                # 2. TSB pushed it (generated copies in the tsb namespace)
+                poll "TSB copy of the Gateway in ${TSB_NS}" copy_created "$GW" "$TSB_NS" "$GW_NAME" || { addr "no generated copy of ${GW_NAME} in ${TSB_NS}: TSB did not take the Gateway"; return; }
+                T_TSB_GW="$OUT"
+                poll "TSB copy of the VirtualService in ${TSB_NS}" copy_created "$VS" "$TSB_NS" "$VS_NAME" || { addr "no generated copy of ${VS_NAME} in ${TSB_NS}: TSB did not take the VirtualService"; return; }
+                T_TSB_VS="$OUT"
+
+                # 3. XCP delivered it (generated copies in istio-system)
+                poll "XCP copy of the Gateway in ${XCP_NS}" copy_created "$GW" "$XCP_NS" "$GW_NAME" || { addr "no generated copy of ${GW_NAME} in ${XCP_NS}: XCP did not deliver the Gateway"; return; }
+                T_XCP_GW="$OUT"
+                poll "XCP VirtualService for ${HOST} in ${XCP_NS}" xcp_vs_created || { addr "no XCP VirtualService for ${HOST} in ${XCP_NS}"; return; }
+                T_XCP_VS="$OUT"
+                # the td- objects are informational (one quick look, never a failure)
+                T_TD_GW="$(created "$GW" "$GW_NS" "td-${GW_NAME}" 2>/dev/null || true)"
+                T_TD_VS="$(created "$VS" "$VS_NS" "td-${VS_NAME}" 2>/dev/null || true)"
+
+                # 4. curl through the gateway Service (ClusterIP), host and SNI from --resolve. Envoy needs a moment after XCP, so retry.
+                IP="$(kubectl -n "$GATEWAY_SVC_NS" get svc "$GATEWAY_SVC" -o jsonpath='{.spec.clusterIP}' 2>/dev/null)"
+                [ -n "$IP" ] || { addr "cannot read the Service ${GATEWAY_SVC_NS}/${GATEWAY_SVC}"; return; }
+                echo "curl https://${HOST}:${GATEWAY_PORT}${URL_PATH} via ${GATEWAY_SVC} ${IP}"
+                while :; do
+                  CURL_STATUS="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 --resolve "${HOST}:${GATEWAY_PORT}:${IP}" "https://${HOST}:${GATEWAY_PORT}${URL_PATH}" 2>/dev/null || true)"
+                  [ "$CURL_STATUS" = "$EXPECT_STATUS" ] && break
+                  [ "$(now)" -lt "$END" ] || break
+                  echo "  status ${CURL_STATUS:-none}, retry"; sleep "$POLL_SECONDS"
+                done
+                [ "$CURL_STATUS" = "$EXPECT_STATUS" ] || { addr "curl answered '${CURL_STATUS:-no answer}', expected ${EXPECT_STATUS}"; return; }
+                e="$(epoch "$T_GW")"; [ -z "$e" ] || SECS_CURL=$(( $(now) - e ))
+                echo "timeline (creation times): original ${T_GW} | tsb copy ${T_TSB_GW} $(delta "$T_GW" "$T_TSB_GW") | xcp gateway ${T_XCP_GW} $(delta "$T_GW" "$T_XCP_GW") | xcp virtualservice ${T_XCP_VS} $(delta "$T_GW" "$T_XCP_VS") | td gateway ${T_TD_GW:-none}"
+                echo "PASS: ${HOST} answers ${CURL_STATUS}, ${SECS_CURL:-?}s after the Gateway was created"
+              }
+              run_check
+
+              STATUS=success; [ -z "$REASONS" ] || STATUS=failed
+              NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              kubectl -n preflight get configmap "$CM" >/dev/null 2>&1 || kubectl -n preflight create configmap "$CM" >/dev/null
+              kubectl -n preflight patch configmap "$CM" --type merge -p "$(jq -n \
+                --arg s "$STATUS" --arg c "$CLUSTER_NAME" --arg rn "$ROUTE_NAME" --arg h "$HOST" \
+                --arg g "$T_GW" --arg v "$T_VS" --arg tg "$T_TSB_GW" --arg tv "$T_TSB_VS" --arg xg "$T_XCP_GW" --arg xv "$T_XCP_VS" \
+                --arg dg "$T_TD_GW" --arg dv "$T_TD_VS" --arg cs "$CURL_STATUS" --arg sc "$SECS_CURL" --arg r "$REASONS" --arg t "$NOW" \
+                '{data:{"route-add-check":$s,"route-add-check.cluster":$c,"route-add-check.route":$rn,"route-add-check.host":$h,"route-add-check.gatewayCreated":$g,"route-add-check.virtualServiceCreated":$v,"route-add-check.tsbGatewayCopyCreated":$tg,"route-add-check.tsbVirtualServiceCopyCreated":$tv,"route-add-check.xcpGatewayCopyCreated":$xg,"route-add-check.xcpVirtualServiceCreated":$xv,"route-add-check.tdGatewayCreated":$dg,"route-add-check.tdVirtualServiceCreated":$dv,"route-add-check.curlStatus":$cs,"route-add-check.secondsGatewayToCurl":$sc,"route-add-check.reason":$r,"route-add-check.completedAt":$t}}')" \
+                || { echo "could not write evidence"; exit 1; }
+              echo "RESULT: $STATUS"
+              [ "$STATUS" = "success" ] || exit 1
+          resources:
+            requests: {cpu: "50m", memory: "64Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}

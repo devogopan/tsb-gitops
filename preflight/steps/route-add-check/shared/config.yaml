@@ -1,0 +1,9 @@
+# THE TRIGGER FOR ALL CLUSTERS. Edit it in a PR (preflight/set-run-id.sh does it for every step) and the check runs again.
+#   RUN_ID  change to re-run. Lower-case letters, digits and "-" only. Same value as the other preflight steps.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: route-add-check-shared
+  namespace: preflight
+data:
+  RUN_ID: "run-016"

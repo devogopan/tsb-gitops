@@ -1,0 +1,47 @@
+# Read-only. The Job reads Gateways, VirtualServices and one Service in several namespaces (tier2, app-httpbin, tsb, istio-system),
+# so it needs a ClusterRole with get and list only. It writes only its evidence ConfigMap, in preflight.
+# The AppProject must allow ClusterRole and ClusterRoleBinding (argocd-config/appproject-tsb.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: preflight-route-add-check
+  namespace: preflight
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: route-add-check-evidence
+  namespace: preflight
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: route-add-check-evidence
+  namespace: preflight
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: route-add-check-evidence}
+subjects:
+  - {kind: ServiceAccount, name: preflight-route-add-check, namespace: preflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: preflight-route-add-check
+rules:
+  - apiGroups: ["networking.istio.io"]
+    resources: ["gateways", "virtualservices"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: preflight-route-add-check
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: preflight-route-add-check}
+subjects:
+  - {kind: ServiceAccount, name: preflight-route-add-check, namespace: preflight}

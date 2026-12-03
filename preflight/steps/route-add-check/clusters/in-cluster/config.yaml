@@ -1,0 +1,31 @@
+# Settings for ONE cluster. The folder name must be the cluster's NAME in Argo CD (`argocd cluster list`).
+# This step ADDS NOTHING. The route is added by Git + Argo CD (sync the Application route-<ROUTE_NAME>, or merge a new folder in
+# config/routes/). The Job waits for the objects to appear (up to WAIT_MAX_SECONDS), then follows the route through the chain and curls it:
+#   1 Argo CD applied   the Gateway (GW_NS) and the VirtualService (VS_NS) of the route exist
+#   2 TSB pushed        generated copies "<name>-<hash>" exist in TSB_NS
+#   3 XCP delivered     generated copies exist in XCP_NS (the VirtualService carries the labels xcp.tetrate.io/name=td-<VS_NAME>,
+#                       xcp.tetrate.io/namespace=<VS_NS>) and its hosts contain HOST
+#   4 curl              https://HOST:GATEWAY_PORT URL_PATH through the gateway Service ClusterIP (--resolve, no DNS needed) answers EXPECT_STATUS
+# The creation time of every object is recorded, so the evidence shows how long each hop took.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: route-add-check-cluster
+  namespace: preflight
+data:
+  CLUSTER_NAME: "in-cluster"
+  ROUTE_NAME: "zbin-9"
+  HOST: "zbin-9.aegle.info"
+  GW_NAME: "gwhttpbin-9"
+  GW_NS: "tier2"
+  VS_NAME: "tier2-vs-httpbin-9"
+  VS_NS: "app-httpbin"
+  TSB_NS: "tsb"
+  XCP_NS: "istio-system"
+  GATEWAY_SVC: "t2-gateway"
+  GATEWAY_SVC_NS: "tier2"
+  GATEWAY_PORT: "443"
+  URL_PATH: "/get"
+  EXPECT_STATUS: "200"
+  WAIT_MAX_SECONDS: "900"
+  POLL_SECONDS: "5"
