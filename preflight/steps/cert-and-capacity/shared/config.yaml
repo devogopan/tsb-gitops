@@ -14,7 +14,7 @@ metadata:
   name: cert-and-capacity-shared
   namespace: preflight
 data:
-  RUN_ID: "run-102"
+  RUN_ID: "run-105"
   MIN_DAYS: "30"
   WARN_DAYS: "90"
   ELASTIC_CHECK: "skip"
