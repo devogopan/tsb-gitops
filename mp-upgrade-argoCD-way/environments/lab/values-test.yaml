@@ -39,7 +39,7 @@ spec:
           name: envoy
           patches:
           - path: spec.ports.[name:https-ingress].nodePort
-            value: 32768
+            value: 32767
         service:
           type: LoadBalancer
       port: 8443
