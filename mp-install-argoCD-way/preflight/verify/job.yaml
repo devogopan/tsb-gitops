@@ -48,7 +48,7 @@ spec:
               p() { echo "$1: $2" >> "$OUT"; }
               if [ -z "${PGPASSWORD:-}" ]; then p FAIL "postgres: Secret verify-pg-creds is missing (ESO did not deliver it)"; exit 0; fi
               export PGCONNECT_TIMEOUT=10
-              R="$(psql -h "$PG_HOST" -p "$PG_PORT" -U "$PGUSER" -d "$PG_DB" -Atc 'create temp table verify_t(i int); insert into verify_t values (1); select i from verify_t' 2>/tmp/err | head -1)"
+              R="$(psql -q -h "$PG_HOST" -p "$PG_PORT" -U "$PGUSER" -d "$PG_DB" -Atc 'create temp table verify_t(i int); insert into verify_t values (1); select i from verify_t' 2>/tmp/err | tail -1)"
               if [ "$R" = "1" ]; then p PASS "postgres: login, temp table write and read work ($PG_HOST/$PG_DB)"
               else p FAIL "postgres: write/read test failed: $(head -c 200 /tmp/err | tr '\n' ' ')"; fi
       containers:
@@ -109,6 +109,11 @@ spec:
                 VAULT_UP=0
               fi
 
+              if ! command -v openssl >/dev/null 2>&1; then
+                apk add --no-cache openssl >/tmp/apk.log 2>&1 || true
+              fi
+              if command -v openssl >/dev/null 2>&1; then HAVE_SSL=1; else HAVE_SSL=0; p FAIL "tools: openssl is not in the image and apk add failed: $(tail -c 200 /tmp/apk.log | tr '\n' ' ')"; fi
+
               login() {  # role serviceaccount namespace -> prints the Vault token (empty on failure)
                 JWT="$(kubectl -n "$3" create token "$2" --audience=vault --duration=10m 2>/dev/null)" || return 0
                 [ -n "$JWT" ] || return 0
@@ -122,13 +127,15 @@ spec:
                   p FAIL "vault: role cert-manager login failed (service account cert-manager/cert-manager, audience vault)"
                 else
                   p PASS "vault: role cert-manager login works"
-                  openssl req -new -newkey rsa:2048 -nodes -keyout /tmp/k.pem -subj "/CN=$SIGN_CN" -out /tmp/c.csr >/dev/null 2>&1
+                  openssl req -new -newkey rsa:2048 -nodes -keyout /tmp/k.pem -subj "/CN=$SIGN_CN" -out /tmp/c.csr >/tmp/ssl.log 2>&1 || p FAIL "vault: openssl could not create a CSR: $(head -c 200 /tmp/ssl.log | tr '\n' ' ')"
+                  if [ ! -s /tmp/c.csr ]; then RESP=''; else
                   RESP="$(curl -s --max-time 15 -H "X-Vault-Token: $TK" -X POST \
                     -d "$(jq -n --arg csr "$(cat /tmp/c.csr)" --arg cn "$SIGN_CN" '{csr:$csr,common_name:$cn}')" \
-                    "$VAULT_ADDR/v1/pki_tsb_certs/sign/tsb-server")"
+                    "$VAULT_ADDR/v1/pki_tsb_certs/sign/tsb-server")"; fi
                   echo "$RESP" | jq -r '.data.certificate // empty' > /tmp/cert.pem
                   echo "$RESP" | jq -r '.data.ca_chain[]? // empty' > /tmp/chain.pem
-                  if [ ! -s /tmp/cert.pem ]; then
+                  if [ ! -s /tmp/c.csr ]; then :
+                  elif [ ! -s /tmp/cert.pem ]; then
                     p FAIL "vault: signing with pki_tsb_certs/sign/tsb-server failed: $(echo "$RESP" | jq -c '.errors // .' | head -c 200)"
                   elif [ -s /tmp/chain.pem ] && openssl verify -partial_chain -CAfile /tmp/chain.pem /tmp/cert.pem >/dev/null 2>&1; then
                     p PASS "vault: certificate for $SIGN_CN signed by Y (pki_tsb_certs), chain verifies"
@@ -138,10 +145,11 @@ spec:
                 fi
 
                 curl -s --max-time 10 "$VAULT_ADDR/v1/pki_tsb/ca/pem" > /tmp/x.pem
-                if [ -s /tmp/x.pem ] && openssl x509 -in /tmp/x.pem -noout -text 2>/dev/null | grep -q 'pathlen:1'; then
+                if [ ! -s /tmp/x.pem ]; then p FAIL "vault: pki_tsb/ca/pem returned nothing (mount pki_tsb or its signed intermediate is missing)"
+                elif openssl x509 -in /tmp/x.pem -noout -text 2>/tmp/x.err | grep -q 'pathlen:1'; then
                   p PASS "vault: intermediate X (pki_tsb) present with pathlen:1"
                 else
-                  p FAIL "vault: intermediate X (pki_tsb) missing or pathlen is not 1"
+                  p FAIL "vault: intermediate X (pki_tsb): pathlen is not 1, or openssl failed: $(head -c 150 /tmp/x.err | tr '\n' ' ')"
                 fi
 
                 TK="$(login eso external-secrets external-secrets)"
