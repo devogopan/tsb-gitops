@@ -70,3 +70,18 @@ kubectl -n preflight get cm preflight-<RUN_ID> -o yaml | grep mp-install-preflig
 ```
 
 All checks must be PASS before the MP install.
+
+## 5. Independent verify
+
+A second Job that does not read the preflight result. It tests each item by using it:
+the node pulls the images, Vault login for cert-manager and ESO works, a certificate is signed,
+cert-manager issues a test certificate, ESO delivers the secrets, Postgres and ES take a write.
+
+Fill `VAULT_ADDR` and the image names in `preflight/verify/config.yaml`, push, then:
+
+```bash
+kubectl -n argocd apply -f mp-install-argoCD-way/preflight/verify-application.yaml
+kubectl -n preflight-verify logs job/mp-install-verify -c verify
+```
+
+To run again, change `RUN_ID` in `preflight/verify/config.yaml`, commit and push.

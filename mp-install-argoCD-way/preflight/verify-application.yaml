@@ -1,0 +1,24 @@
+# Independent check that the preflight items really work. Apply by hand once:
+#   kubectl -n argocd apply -f mp-install-argoCD-way/preflight/verify-application.yaml
+# It does not read the preflight Job or its ConfigMap. Every item is tested live (see verify/job.yaml).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mp-install-verify
+  namespace: argocd
+spec:
+  project: tsb
+  source:
+    repoURL: git@github.com:devogopan/tsb-gitops.git
+    targetRevision: main
+    path: mp-install-argoCD-way/preflight/verify
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: preflight-verify
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true
