@@ -9,7 +9,7 @@ metadata:
   name: vault-tsb-certs
 spec:
   vault:
-    server: http://REPLACE_VAULT_IP:8200
+    server: http://172.18.0.4:8200
     path: pki_tsb_certs/sign/tsb-server
     auth:
       kubernetes:
@@ -26,7 +26,7 @@ metadata:
   name: vault-istio-ca
 spec:
   vault:
-    server: http://REPLACE_VAULT_IP:8200
+    server: http://172.18.0.4:8200
     path: pki_tsb/root/sign-intermediate
     auth:
       kubernetes:
