@@ -6,7 +6,7 @@ metadata:
   name: verify-config
   namespace: preflight-verify
 data:
-  RUN_ID: "run-001"
+  RUN_ID: "run-002"
 
   # Images: the kubelet really pulls each name:version (a test Pod per image). Address as the NODE sees it.
   PULL_REGISTRY: "localhost:5000"
