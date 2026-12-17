@@ -1,0 +1,25 @@
+# The Job writes its result into ConfigMap preflight-<RUN_ID>.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: preflight-image-sync
+  namespace: preflight
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preflight-image-sync
+  namespace: preflight
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preflight-image-sync
+  namespace: preflight
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: preflight-image-sync}
+subjects:
+  - {kind: ServiceAccount, name: preflight-image-sync, namespace: preflight}

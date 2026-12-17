@@ -1,0 +1,46 @@
+# MP cluster: in-cluster.
+# SETTINGS FOR ONE CLUSTER. The folder name must be the cluster's name in Argo CD (`argocd cluster list`).
+# Change RUN_ID, commit, push: Argo CD syncs and the Job runs again.
+#
+# Credentials are NEVER here. Postgres and Elasticsearch logins come from Vault KV (secret/tsb/postgres, secret/tsb/elastic)
+# through External Secrets Operator (base/externalsecrets.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mp-install-preflight-config
+  namespace: preflight
+data:
+  RUN_ID: "run-001"
+  TSB_VERSIONS: "1.14.3005 1.14.3020"      # install version and upgrade version
+
+  # 1. Images in the local registry. Address as the PODS see it (not localhost).
+  #    IMAGES: space separated image names that must exist at every version in TSB_VERSIONS. Add every image the rendered MP/CP manifests use.
+  REGISTRY_URL: "http://172.18.0.3:5000"
+  REGISTRY_PATH: ""
+  IMAGES: "tsboperator-server"
+
+  # 2. Vault (docker, outside the cluster). Must listen on an address the pods can reach, not only 127.0.0.1.
+  VAULT_ADDR: "http://172.18.0.4:8200"
+
+  # 3. External cert-manager.
+  CM_NAMESPACE: "cert-manager"
+  CM_DEPLOYMENTS: "cert-manager cert-manager-webhook cert-manager-cainjector"
+  CM_EXPECT_VERSION: "v1.21"         # prefix match (latest stable is v1.21.3). "" = only report the version.
+  CM_REQUIRE_CSR_GATE: "true"        # feature gate ExperimentalCertificateSigningRequestControllers on the controller
+
+  # 3b. External Secrets Operator (reads Vault KV, creates the Postgres/ES/admin Secrets).
+  ESO_NAMESPACE: "external-secrets"
+  ESO_DEPLOYMENTS: "external-secrets external-secrets-webhook external-secrets-cert-controller"
+  ESO_STORE: "vault-backend"         # ClusterSecretStore that points to Vault ("" = not checked)
+
+  # 4. Postgres (external). PGSSLMODE is read by psql itself.
+  PG_HOST: "postgres.datastores.svc.cluster.local"
+  PG_PORT: "5432"
+  PG_DB: "tsb"
+  PGSSLMODE: "disable"
+  PG_MIN_MAJOR: "12"
+
+  # 5. Elasticsearch (external).
+  ES_URL: "http://elasticsearch.datastores.svc.cluster.local:9200"
+  ES_MIN_MAJOR: "7"
+  ES_ALLOW_YELLOW: "true"            # single-node labs are often yellow

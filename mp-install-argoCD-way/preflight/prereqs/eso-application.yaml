@@ -1,0 +1,35 @@
+# External Secrets Operator from its chart, plus the ClusterSecretStore for Vault from Git (second source).
+# Apply by hand once:
+#   kubectl -n argocd apply -f mp-install-argoCD-way/preflight/prereqs/eso-application.yaml
+# releaseName external-secrets, so the ServiceAccount is "external-secrets" (the Vault role is bound to it).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: external-secrets
+  namespace: argocd
+spec:
+  project: mp-install-prereqs
+  sources:
+    - repoURL: https://charts.external-secrets.io
+      chart: external-secrets
+      targetRevision: 2.15.0
+      helm:
+        releaseName: external-secrets
+        valuesObject:
+          installCRDs: true
+    - repoURL: git@github.com:devogopan/tsb-gitops.git
+      targetRevision: main
+      path: mp-install-argoCD-way/preflight/prereqs/eso-store
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: external-secrets
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true
+    retry:
+      limit: 3
+      backoff: {duration: 30s, factor: 2, maxDuration: 5m}

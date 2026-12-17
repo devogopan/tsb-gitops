@@ -1,0 +1,52 @@
+# Syncs the TSB images of two versions into the local registry with "tctl install image-sync".
+# tctl of a version syncs the images of that version, so there is one init container per version.
+# The tag after ":" and the registry are replaced from config.yaml by kustomize (kustomization.yaml).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: image-sync
+  namespace: preflight
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+    # Job pod templates are immutable. Apply this hook normally so the old Job is replaced.
+    argocd.argoproj.io/sync-options: ServerSideApply=false
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  template:
+    metadata:
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: preflight-image-sync
+      imagePullSecrets:
+        - name: tetrate-pull
+      initContainers:
+        - name: sync-install
+          image: containers.dl.tetrate.io/tctl:PLACEHOLDER
+          args: [install, image-sync, --accept-eula, --registry=PLACEHOLDER, --insecure-registry, --skip-demo-images]
+          envFrom:
+            - secretRef: {name: tetrate-sync-creds}
+        - name: sync-upgrade
+          image: containers.dl.tetrate.io/tctl:PLACEHOLDER
+          args: [install, image-sync, --accept-eula, --registry=PLACEHOLDER, --insecure-registry, --skip-demo-images]
+          envFrom:
+            - secretRef: {name: tetrate-sync-creds}
+      containers:
+        # runs only if both syncs worked
+        - name: report
+          image: docker.io/alpine/k8s:1.34.13
+          envFrom:
+            - configMapRef: {name: image-sync-config}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              CM="preflight-${RUN_ID}"
+              NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              kubectl -n preflight get configmap "$CM" >/dev/null 2>&1 || kubectl -n preflight create configmap "$CM"
+              kubectl -n preflight patch configmap "$CM" --type merge -p \
+                "{\"data\":{\"image-sync\":\"success\",\"image-sync.installVersion\":\"${INSTALL_VERSION}\",\"image-sync.upgradeVersion\":\"${UPGRADE_VERSION}\",\"image-sync.registry\":\"${TARGET_REGISTRY}\",\"image-sync.completedAt\":\"${NOW}\"}}"

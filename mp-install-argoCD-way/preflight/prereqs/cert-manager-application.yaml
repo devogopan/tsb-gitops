@@ -1,0 +1,34 @@
+# cert-manager from the Jetstack chart. Apply by hand once:
+#   kubectl -n argocd apply -f mp-install-argoCD-way/preflight/prereqs/cert-manager-application.yaml
+# Skip this file if the customer brings its own cert-manager.
+# releaseName cert-manager, so the ServiceAccount is "cert-manager" (the Vault role is bound to it).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cert-manager
+  namespace: argocd
+spec:
+  project: mp-install-prereqs
+  source:
+    repoURL: https://charts.jetstack.io
+    chart: cert-manager
+    targetRevision: v1.21.3
+    helm:
+      releaseName: cert-manager
+      valuesObject:
+        crds:
+          enabled: true
+        featureGates: "ExperimentalCertificateSigningRequestControllers=true"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true
+    retry:
+      limit: 3
+      backoff: {duration: 30s, factor: 2, maxDuration: 5m}

@@ -1,0 +1,14 @@
+# Trigger file for image-sync. Change RUN_ID (or a version), commit, push: the Job runs again.
+# Both versions are synced: the one we install and the one we upgrade to.
+# Lower-case letters, digits and "-" only in RUN_ID.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: image-sync-config
+  namespace: preflight
+data:
+  RUN_ID: "run-001"
+  INSTALL_VERSION: "1.14.3005"
+  UPGRADE_VERSION: "1.14.3020"
+  # registry address as the pods see it (docker inspect local-docker-registry, kind network)
+  TARGET_REGISTRY: "172.18.0.3:5000"

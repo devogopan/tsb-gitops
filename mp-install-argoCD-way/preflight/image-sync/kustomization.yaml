@@ -1,0 +1,62 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: preflight
+resources:
+  - externalsecrets.yaml
+  - rbac.yaml
+  - config.yaml
+  - job.yaml
+# versions and registry are set once, in config.yaml
+replacements:
+  - source:
+      kind: ConfigMap
+      name: image-sync-config
+      fieldPath: data.INSTALL_VERSION
+    targets:
+      - select:
+          kind: Job
+          name: image-sync
+        fieldPaths:
+          - "spec.template.spec.initContainers.[name=sync-install].image"
+        options:
+          delimiter: ":"
+          index: 1
+  - source:
+      kind: ConfigMap
+      name: image-sync-config
+      fieldPath: data.UPGRADE_VERSION
+    targets:
+      - select:
+          kind: Job
+          name: image-sync
+        fieldPaths:
+          - "spec.template.spec.initContainers.[name=sync-upgrade].image"
+        options:
+          delimiter: ":"
+          index: 1
+  - source:
+      kind: ConfigMap
+      name: image-sync-config
+      fieldPath: data.TARGET_REGISTRY
+    targets:
+      - select:
+          kind: Job
+          name: image-sync
+        fieldPaths:
+          - "spec.template.spec.initContainers.[name=sync-install].args.3"
+        options:
+          delimiter: "="
+          index: 1
+  - source:
+      kind: ConfigMap
+      name: image-sync-config
+      fieldPath: data.TARGET_REGISTRY
+    targets:
+      - select:
+          kind: Job
+          name: image-sync
+        fieldPaths:
+          - "spec.template.spec.initContainers.[name=sync-upgrade].args.3"
+        options:
+          delimiter: "="
+          index: 1

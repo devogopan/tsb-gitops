@@ -1,0 +1,224 @@
+# Preflight for a fresh MP install: images, Vault, cert-manager, External Secrets Operator, Postgres, Elasticsearch.
+# Read-only. Prints PASS / WARN / FAIL lines, writes the result to ConfigMap preflight-<RUN_ID>, fails the Job on any FAIL.
+# The Postgres check runs in an init container (it needs psql) and hands its lines to the main container through /out.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mp-install-preflight
+  namespace: preflight
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+    # Job pod templates are immutable. Apply this hook normally so the old Job is replaced.
+    argocd.argoproj.io/sync-options: ServerSideApply=false
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: preflight-mp-install
+      volumes:
+        - name: out
+          emptyDir: {}
+      initContainers:
+        - name: postgres
+          image: docker.io/postgres:16-alpine
+          envFrom:
+            - configMapRef: {name: mp-install-preflight-config}
+            - secretRef: {name: preflight-pg-creds, optional: true}   # PGUSER, PGPASSWORD
+          volumeMounts:
+            - {name: out, mountPath: /out}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              OUT=/out/results; : > "$OUT"
+              p() { echo "$1: $2"; echo "$1: $2" >> "$OUT"; }       # always exit 0: the main container decides
+
+              if ! pg_isready -h "$PG_HOST" -p "$PG_PORT" -t 10 >/dev/null 2>&1; then
+                p FAIL "postgres: $PG_HOST:$PG_PORT does not accept connections"; exit 0
+              fi
+              p PASS "postgres: $PG_HOST:$PG_PORT accepts connections"
+
+              if [ -z "${PGPASSWORD:-}" ] || [ -z "${PGUSER:-}" ]; then
+                p WARN "postgres: Secret preflight-pg-creds not found, login, version and privileges not checked"; exit 0
+              fi
+              export PGCONNECT_TIMEOUT=10
+              if ! V="$(psql -h "$PG_HOST" -p "$PG_PORT" -U "$PGUSER" -d "$PG_DB" -Atc 'show server_version_num' 2>/tmp/err)"; then
+                p FAIL "postgres: login as $PGUSER to database $PG_DB failed: $(head -c 200 /tmp/err | tr '\n' ' ')"; exit 0
+              fi
+              p PASS "postgres: login as $PGUSER to database $PG_DB works"
+              MAJOR=$((V / 10000))
+              if [ "$MAJOR" -ge "$PG_MIN_MAJOR" ]; then p PASS "postgres: server major version $MAJOR (minimum $PG_MIN_MAJOR)"
+              else p FAIL "postgres: server major version $MAJOR is below the minimum $PG_MIN_MAJOR"; fi
+              C="$(psql -h "$PG_HOST" -p "$PG_PORT" -U "$PGUSER" -d "$PG_DB" -Atc "select has_schema_privilege(current_user, 'public', 'CREATE')" 2>/dev/null)"
+              if [ "$C" = "t" ]; then p PASS "postgres: $PGUSER can create tables in schema public"
+              else p FAIL "postgres: $PGUSER cannot create tables in schema public (TSB creates its tables there)"; fi
+      containers:
+        - name: check
+          image: docker.io/alpine/k8s:1.34.13
+          envFrom:
+            - configMapRef: {name: mp-install-preflight-config}
+            - secretRef: {name: preflight-es-creds, optional: true}   # ELASTIC_USER, ELASTIC_PASSWORD
+          volumeMounts:
+            - {name: out, mountPath: /out}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              D="$(mktemp -d)"; : > "$D/fail"; : > "$D/warn"
+              pass() { echo "PASS: $1"; }
+              warn() { echo "WARN: $1"; printf '%s\n' "$1" >> "$D/warn"; }
+              fail() { echo "FAIL: $1"; printf '%s\n' "$1" >> "$D/fail"; }
+              join() { tr '\n' '|' | sed 's/|$//'; }
+              http() { curl -s --max-time 10 -o "$D/body" -w '%{http_code}' "$@" 2>/dev/null || true; }
+              for t in kubectl jq curl; do command -v "$t" >/dev/null || { echo "missing tool in image: $t"; exit 1; }; done
+              echo "run=${RUN_ID} versions=${TSB_VERSIONS}"
+
+              # echoes the deployments of a namespace that are missing or not fully ready, e.g. " name(ready '0' of '1')"
+              deploys_not_ready() {
+                bad=""
+                for d in $2; do
+                  r="$(kubectl -n "$1" get deploy "$d" -o jsonpath='{.status.readyReplicas}/{.spec.replicas}' 2>/dev/null || true)"
+                  if [ -z "$r" ]; then bad="$bad $d(missing)"
+                  elif [ "${r%/*}" != "${r#*/}" ] || [ "${r#*/}" = "0" ]; then bad="$bad $d(ready '${r%/*}' of '${r#*/}')"; fi
+                done
+                echo "$bad"
+              }
+
+              # ---------- 1. images ----------
+              check_images() {
+                code="$(http "$REGISTRY_URL/v2/")"
+                if [ "$code" != "200" ]; then fail "images: registry $REGISTRY_URL/v2/ answered '$code' (from inside the cluster)"; return; fi
+                pass "images: registry $REGISTRY_URL reachable"
+                prefix=""; [ -z "$REGISTRY_PATH" ] || prefix="$REGISTRY_PATH/"
+                accept='application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json'
+                for ver in $TSB_VERSIONS; do
+                  missing=""; n=0
+                  for img in $IMAGES; do
+                    n=$((n + 1))
+                    c="$(curl -sI --max-time 10 -o /dev/null -w '%{http_code}' -H "Accept: $accept" "$REGISTRY_URL/v2/${prefix}${img}/manifests/${ver}" 2>/dev/null || true)"
+                    [ "$c" = "200" ] || missing="$missing ${img}(${c})"
+                  done
+                  if [ "$n" = 0 ]; then warn "images: IMAGES is empty, nothing checked"
+                  elif [ -z "$missing" ]; then pass "images: all $n listed images exist at $ver"
+                  else fail "images: missing at $ver:$missing"; fi
+                  tagged=0
+                  for r in $(curl -s --max-time 10 "$REGISTRY_URL/v2/_catalog?n=1000" 2>/dev/null | jq -r '.repositories[]?' 2>/dev/null); do
+                    curl -s --max-time 10 "$REGISTRY_URL/v2/$r/tags/list" 2>/dev/null | jq -e --arg t "$ver" '(.tags // []) | index($t)' >/dev/null 2>&1 && tagged=$((tagged + 1))
+                  done
+                  echo "INFO: $tagged repositories in the registry carry the tag $ver"
+                done
+              }
+
+              # ---------- 2. Vault ----------
+              check_vault() {
+                code="$(http "$VAULT_ADDR/v1/sys/health")"
+                case "$code" in
+                  200) pass "vault: $VAULT_ADDR reachable, initialized, unsealed, active (version $(jq -r '.version // "?"' "$D/body" 2>/dev/null))" ;;
+                  429) warn "vault: $VAULT_ADDR reachable, unsealed, but it is a standby node" ;;
+                  501) fail "vault: $VAULT_ADDR reachable but not initialized" ;;
+                  503) fail "vault: $VAULT_ADDR reachable but sealed" ;;
+                  000) fail "vault: $VAULT_ADDR not reachable from the cluster (is it listening on an address the pods can reach?)" ;;
+                  *)   fail "vault: $VAULT_ADDR/v1/sys/health answered $code" ;;
+                esac
+              }
+
+              # ---------- 3. cert-manager ----------
+              check_cert_manager() {
+                bad="$(deploys_not_ready "$CM_NAMESPACE" "$CM_DEPLOYMENTS")"
+                if [ -z "$bad" ]; then pass "cert-manager: deployments ready in $CM_NAMESPACE ($CM_DEPLOYMENTS)"
+                else fail "cert-manager: not ready in $CM_NAMESPACE:$bad"; fi
+                miss=""
+                for crd in certificates certificaterequests issuers clusterissuers; do
+                  kubectl get crd "$crd.cert-manager.io" >/dev/null 2>&1 || miss="$miss $crd"
+                done
+                if [ -z "$miss" ]; then pass "cert-manager: CRDs present"; else fail "cert-manager: CRDs missing:$miss"; fi
+                ver="$(kubectl -n "$CM_NAMESPACE" get deploy cert-manager -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null | sed -E 's/.*://')"
+                if [ -z "$CM_EXPECT_VERSION" ]; then echo "INFO: cert-manager version ${ver:-unknown}"
+                else case "$ver" in "$CM_EXPECT_VERSION"*) pass "cert-manager: version $ver matches $CM_EXPECT_VERSION" ;;
+                  *) fail "cert-manager: version '${ver:-unknown}' does not match expected $CM_EXPECT_VERSION" ;; esac; fi
+                if [ "$CM_REQUIRE_CSR_GATE" = "true" ]; then
+                  if kubectl -n "$CM_NAMESPACE" get deploy cert-manager -o jsonpath='{.spec.template.spec.containers[0].args}' 2>/dev/null | grep -q 'ExperimentalCertificateSigningRequestControllers=true'
+                  then pass "cert-manager: feature gate ExperimentalCertificateSigningRequestControllers is on"
+                  else fail "cert-manager: feature gate ExperimentalCertificateSigningRequestControllers is not on"; fi
+                fi
+              }
+
+              # ---------- 3b. External Secrets Operator ----------
+              check_eso() {
+                bad="$(deploys_not_ready "$ESO_NAMESPACE" "$ESO_DEPLOYMENTS")"
+                if [ -z "$bad" ]; then pass "eso: deployments ready in $ESO_NAMESPACE ($ESO_DEPLOYMENTS)"
+                else fail "eso: not ready in $ESO_NAMESPACE:$bad"; fi
+                miss=""
+                for crd in externalsecrets secretstores clustersecretstores; do
+                  kubectl get crd "$crd.external-secrets.io" >/dev/null 2>&1 || miss="$miss $crd"
+                done
+                if [ -z "$miss" ]; then pass "eso: CRDs present"; else fail "eso: CRDs missing:$miss"; fi
+                ver="$(kubectl -n "$ESO_NAMESPACE" get deploy external-secrets -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null | sed -E 's/.*://')"
+                echo "INFO: eso version ${ver:-unknown}"
+                if [ -z "$ESO_STORE" ]; then echo "INFO: ESO_STORE empty, no ClusterSecretStore status checked"; return; fi
+                st="$(kubectl get clustersecretstore "$ESO_STORE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
+                case "$st" in
+                  True) pass "eso: ClusterSecretStore $ESO_STORE is Ready (it can log in to Vault)" ;;
+                  "")   fail "eso: ClusterSecretStore $ESO_STORE not found" ;;
+                  *)    fail "eso: ClusterSecretStore $ESO_STORE is not Ready (status $st): check its Vault auth" ;;
+                esac
+              }
+
+              # ---------- 4. Postgres (result of the init container) ----------
+              check_postgres() {
+                if [ ! -s /out/results ]; then fail "postgres: the init container left no result"; return; fi
+                while IFS= read -r line; do
+                  case "$line" in
+                    "PASS: "*) pass "${line#PASS: }" ;;
+                    "WARN: "*) warn "${line#WARN: }" ;;
+                    *)         fail "${line#FAIL: }" ;;
+                  esac
+                done < /out/results
+              }
+
+              # ---------- 5. Elasticsearch ----------
+              check_elastic() {
+                auth=""; [ -z "${ELASTIC_USER:-}" ] || auth="--user ${ELASTIC_USER}:${ELASTIC_PASSWORD:-}"
+                # shellcheck disable=SC2086
+                code="$(http $auth "$ES_URL/_cluster/health")"
+                case "$code" in
+                  200) ;;
+                  401|403) fail "elastic: $ES_URL answered $code, create Secret preflight-es-creds with a working user"; return ;;
+                  000) fail "elastic: $ES_URL not reachable from the cluster"; return ;;
+                  *)   fail "elastic: $ES_URL/_cluster/health answered $code"; return ;;
+                esac
+                st="$(jq -r '.status // "unknown"' "$D/body")"
+                case "$st" in
+                  green)  pass "elastic: cluster status green" ;;
+                  yellow) if [ "$ES_ALLOW_YELLOW" = "true" ]; then warn "elastic: cluster status yellow (allowed)"; else fail "elastic: cluster status yellow"; fi ;;
+                  *)      fail "elastic: cluster status $st" ;;
+                esac
+                # shellcheck disable=SC2086
+                http $auth "$ES_URL/" >/dev/null
+                ev="$(jq -r '.version.number // empty' "$D/body" 2>/dev/null)"
+                if [ -z "$ev" ]; then warn "elastic: version not readable"
+                elif [ "${ev%%.*}" -ge "$ES_MIN_MAJOR" ] 2>/dev/null; then pass "elastic: version $ev (minimum major $ES_MIN_MAJOR)"
+                else fail "elastic: version $ev is below the minimum major $ES_MIN_MAJOR"; fi
+                [ -n "${ELASTIC_USER:-}" ] || warn "elastic: Secret preflight-es-creds not found, checked without credentials"
+              }
+
+              check_images; check_vault; check_cert_manager; check_eso; check_postgres; check_elastic
+
+              NF="$(wc -l < "$D/fail" | tr -d ' ')"; NW="$(wc -l < "$D/warn" | tr -d ' ')"
+              [ "$NF" = 0 ] && RESULT=pass || RESULT=fail
+              echo "RESULT: $RESULT ($NF failures, $NW warnings)"
+
+              CM="preflight-${RUN_ID}"
+              kubectl -n preflight get configmap "$CM" >/dev/null 2>&1 || kubectl -n preflight create configmap "$CM" >/dev/null
+              kubectl -n preflight patch configmap "$CM" --type merge -p "$(jq -nc \
+                --arg r "$RESULT" --arg f "$(join < "$D/fail")" --arg w "$(join < "$D/warn")" \
+                --arg v "$TSB_VERSIONS" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                '{data: {"mp-install-preflight": $r, "mp-install-preflight.failures": $f, "mp-install-preflight.warnings": $w, "mp-install-preflight.tsbVersion": $v, "mp-install-preflight.completedAt": $t}}')" >/dev/null
+              [ "$NF" = 0 ]

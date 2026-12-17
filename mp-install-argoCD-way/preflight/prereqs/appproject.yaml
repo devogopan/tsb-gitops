@@ -1,0 +1,27 @@
+# AppProject for the prerequisites that the preflight installs (cert-manager, ESO).
+# They bring CRDs and webhooks, which the "tsb" project does not allow. Apply by hand:
+#   kubectl -n argocd apply -f mp-install-argoCD-way/preflight/prereqs/appproject.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: mp-install-prereqs
+  namespace: argocd
+spec:
+  description: cert-manager and External Secrets Operator for the MP install
+  sourceRepos:
+    - git@github.com:devogopan/tsb-gitops.git
+    - https://charts.jetstack.io
+    - https://charts.external-secrets.io
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+  clusterResourceWhitelist:
+    - {group: "", kind: Namespace}
+    - {group: rbac.authorization.k8s.io, kind: ClusterRole}
+    - {group: rbac.authorization.k8s.io, kind: ClusterRoleBinding}
+    - {group: apiextensions.k8s.io, kind: CustomResourceDefinition}
+    - {group: admissionregistration.k8s.io, kind: ValidatingWebhookConfiguration}
+    - {group: admissionregistration.k8s.io, kind: MutatingWebhookConfiguration}
+    - {group: external-secrets.io, kind: ClusterSecretStore}
+  namespaceResourceWhitelist:
+    - {group: "*", kind: "*"}

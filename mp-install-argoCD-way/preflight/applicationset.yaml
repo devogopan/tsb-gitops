@@ -1,0 +1,35 @@
+# One Application per folder in preflight/clusters/. Folder name = Argo CD cluster name.
+# Apply by hand once:  kubectl -n argocd apply -f mp-install-argoCD-way/preflight/applicationset.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: mp-install-preflight
+  namespace: argocd
+spec:
+  generators:
+    - git:
+        repoURL: git@github.com:devogopan/tsb-gitops.git
+        revision: main
+        directories:
+          - path: mp-install-argoCD-way/preflight/clusters/*
+  template:
+    metadata:
+      name: 'mp-install-preflight-{{path.basename}}'
+      labels:
+        app.kubernetes.io/part-of: mp-install-preflight
+    spec:
+      project: tsb
+      source:
+        repoURL: git@github.com:devogopan/tsb-gitops.git
+        targetRevision: main
+        path: '{{path}}'
+      destination:
+        name: '{{path.basename}}'
+        namespace: preflight
+      syncPolicy:
+        automated:
+          prune: false
+          selfHeal: false
+        syncOptions:
+          - ServerSideApply=true
+          - CreateNamespace=true
