@@ -1,0 +1,25 @@
+# Template of the tctl Jobs that job.yaml starts. The @...@ words are replaced by the script in job.yaml.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: "@NAME@"
+  namespace: preflight
+  labels:
+    app: image-sync-run
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7000
+  template:
+    metadata:
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      imagePullSecrets:
+        - name: tetrate-pull
+      containers:
+        - name: tctl
+          image: "@TCTL_IMAGE@:@VERSION@"
+          args: [install, image-sync, --accept-eula, "--registry=@REGISTRY@", --insecure-registry, --skip-demo-images, "--just-print=@JUSTPRINT@"]
+          envFrom:
+            - secretRef: {name: tetrate-sync-creds}

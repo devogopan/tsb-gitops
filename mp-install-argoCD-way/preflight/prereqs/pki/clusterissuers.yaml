@@ -1,0 +1,37 @@
+# Issuers that TSB uses (certIssuer in the ManagementPlane refers to these two names).
+# Login to Vault with the cert-manager service account (role "cert-manager", audience "vault"). No token Secret, nothing secret in Git.
+# Replace REPLACE_VAULT_IP with the Vault address the pods can reach (SETUP.md section 5).
+---
+# Y: front envoy certificate (tsb-certs)
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: vault-tsb-certs
+spec:
+  vault:
+    server: http://REPLACE_VAULT_IP:8200
+    path: pki_tsb_certs/sign/tsb-server
+    auth:
+      kubernetes:
+        role: cert-manager
+        mountPath: /v1/auth/kubernetes
+        serviceAccountRef:
+          name: cert-manager
+          audiences: [vault]
+---
+# X: Istio CA. TSB asks for one intermediate per cluster (istio-intermediate-ca-<cluster>).
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: vault-istio-ca
+spec:
+  vault:
+    server: http://REPLACE_VAULT_IP:8200
+    path: pki_tsb/root/sign-intermediate
+    auth:
+      kubernetes:
+        role: cert-manager
+        mountPath: /v1/auth/kubernetes
+        serviceAccountRef:
+          name: cert-manager
+          audiences: [vault]

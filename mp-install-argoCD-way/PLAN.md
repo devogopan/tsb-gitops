@@ -36,12 +36,12 @@ Note: Y for `tsb-certs` is a separate Vault mount (`pki_tsb_certs`), and X for t
 README.md                  short, how to run
 PLAN.md                    this file
 preflight/                 6 checks, one Job (before the MP)
+preflight/prereqs/         root Application + child Applications in sync waves: cert-manager, ESO + store (0), PKI ClusterIssuers (1), image-sync (2), verify and preflight (3)
+preflight/verify/          independent Job that tests every preflight item live (does not read the preflight result)
 preflight-cp/              Job that creates the cluster key before the CP install (see Phase 5)
-prereqs/                   runbook only (no Argo CD): kind, registry, cert-manager, PG, ES, Vault, R, X, Y, secrets
 environments/<env>/        values-mp.yaml, values-cp.yaml, active.yaml   (no secrets)
 versions.yaml              only 1.14.3005 now
 render.sh, test.sh         flatten and check (copied from mp-upgrade-argoCD-way and trimmed)
-pki/                       ClusterIssuer YAMLs (vault-tsb-certs, vault-istio-ca). Token is Secret reference only
 manifests/<env>/1.14.3005/ rendered MP and CP YAML, committed
 crds/1.14.3005/            ManagementPlane CRD from the chart, applied by hand once (server-side). Operator installs the component CRDs after that
 argocd/                    Application / ApplicationSet files
@@ -53,9 +53,11 @@ The scripts `render.sh`, `test.sh` and `apply-customization.sh` are copied from 
 
 ## 4. Phases
 
-### Phase 0. Prerequisites (outside Argo CD, documented in `prereqs/`)
+### Phase 0. Prerequisites (manual ones in `SETUP.md`, automated ones in `preflight/prereqs/`)
 1. kind cluster, MetalLB, local registry, images synced (image-sync).
-2. cert-manager v1.21.3, feature gate `ExperimentalCertificateSigningRequestControllers=true`. Installed by an Argo CD Application from the preflight (`preflight/prereqs/`), like image-sync. If the customer brings their own certified cert-manager, we skip this Application.
+2. cert-manager v1.21.3, feature gate `ExperimentalCertificateSigningRequestControllers=true`. Installed by an Argo CD Application from the preflight (`preflight/prereqs/`), like image-sync. If the customer brings their own certified cert-manager, we skip this Application. The ClusterIssuers `vault-tsb-certs` (Y) and `vault-istio-ca` (X) are installed from `preflight/prereqs/pki/` in the next wave. They log in to Vault with the cert-manager ServiceAccount (Kubernetes auth), so no token Secret exists.
+
+   Sequencing: one root Application (`prereqs-root`) holds all the child Applications. Sync waves: 0 cert-manager and ESO, 1 PKI issuers, 2 image-sync, 3 verify and preflight. Argo CD waits for each wave to be Healthy. This needs the Application health check in `argocd-cm` (`SETUP.md`, section 3).
 3. Postgres and Elasticsearch (`pg-install.yaml`, `es-install.yaml`). Installed by hand, because at the customer they are outside our control anyway. We only check connectivity, with the preflight.
 4. Vault in docker on the `kind` network. Same reason: outside, by hand. Root R created with openssl. X created in Vault and signed by R. Mount and role for Y (`tsb-server` role). Policies. Only connectivity is checked by preflight.
 5. External Secrets Operator (ESO) 2.15.0, also installed by an Argo CD Application from the preflight, together with the `ClusterSecretStore` that points to Vault. The Vault side (KV values, Kubernetes auth, policies) is manual, in `SETUP.md`.

@@ -1,18 +1,21 @@
-# Apply by hand once:  kubectl -n argocd apply -f mp-install-argoCD-way/preflight/image-sync-application.yaml
+# Wave 3. Independent verification of everything above (see preflight/verify/job.yaml).
+# It does not read the preflight Job or its ConfigMap. Every item is tested live.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: mp-install-image-sync
+  name: mp-install-verify
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
 spec:
   project: tsb
   source:
     repoURL: git@github.com:devogopan/tsb-gitops.git
     targetRevision: main
-    path: mp-install-argoCD-way/preflight/image-sync
+    path: mp-install-argoCD-way/preflight/verify
   destination:
     server: https://kubernetes.default.svc
-    namespace: preflight
+    namespace: preflight-verify
   syncPolicy:
     automated:
       prune: false

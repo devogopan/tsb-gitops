@@ -1,0 +1,27 @@
+# Wave 1. The two cert-manager ClusterIssuers that sign through Vault (X for the Istio CA, Y for tsb-certs).
+# Needs cert-manager (wave 0). Retry covers the moment when the cert-manager webhook is up but not yet answering.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: pki
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: mp-install-prereqs
+  source:
+    repoURL: git@github.com:devogopan/tsb-gitops.git
+    targetRevision: main
+    path: mp-install-argoCD-way/preflight/prereqs/pki
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff: {duration: 20s, factor: 2, maxDuration: 5m}

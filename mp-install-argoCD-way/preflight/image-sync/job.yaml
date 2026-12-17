@@ -1,6 +1,10 @@
-# Syncs the TSB images of two versions into the local registry with "tctl install image-sync".
-# tctl of a version syncs the images of that version, so there is one init container per version.
-# The tag after ":" and the registry are replaced from config.yaml by kustomize (kustomization.yaml).
+# Syncs the TSB images of two versions (install and upgrade) into the local registry, but only when needed.
+# For each version:
+#   1. a "plan" Job runs "tctl install image-sync --just-print": it only prints the image list of that version
+#   2. every image is looked up in the registry (HEAD of the manifest)
+#   3. all present: the version is skipped. Some missing (or the list cannot be read): a "sync" Job runs the real copy
+# The tctl Jobs are started from the template in tctl-job.tmpl (ConfigMap image-sync-tctl-template).
+# The Job fails if a tctl Job fails.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -22,31 +26,87 @@ spec:
     spec:
       restartPolicy: Never
       serviceAccountName: preflight-image-sync
-      imagePullSecrets:
-        - name: tetrate-pull
-      initContainers:
-        - name: sync-install
-          image: containers.dl.tetrate.io/tctl:PLACEHOLDER
-          args: [install, image-sync, --accept-eula, --registry=PLACEHOLDER, --insecure-registry, --skip-demo-images]
-          envFrom:
-            - secretRef: {name: tetrate-sync-creds}
-        - name: sync-upgrade
-          image: containers.dl.tetrate.io/tctl:PLACEHOLDER
-          args: [install, image-sync, --accept-eula, --registry=PLACEHOLDER, --insecure-registry, --skip-demo-images]
-          envFrom:
-            - secretRef: {name: tetrate-sync-creds}
+      volumes:
+        - name: tmpl
+          configMap: {name: image-sync-tctl-template}
       containers:
-        # runs only if both syncs worked
-        - name: report
+        - name: image-sync
           image: docker.io/alpine/k8s:1.34.13
           envFrom:
             - configMapRef: {name: image-sync-config}
+          volumeMounts:
+            - {name: tmpl, mountPath: /tmpl}
           command: ["/bin/sh", "-c"]
           args:
             - |
-              set -eu
+              set -u
+              NS=preflight
+              ACCEPT='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+
+              # start a tctl Job from the template and wait for it. $1 name, $2 version, $3 just-print (true/false), $4 wait seconds
+              run_tctl() {
+                sed -e "s|@NAME@|$1|g" -e "s|@VERSION@|$2|g" -e "s|@JUSTPRINT@|$3|g" \
+                    -e "s|@REGISTRY@|$TARGET_REGISTRY|g" -e "s|@TCTL_IMAGE@|$TCTL_IMAGE|g" /tmpl/tctl-job.tmpl \
+                  | kubectl -n "$NS" create -f - >/dev/null || return 1
+                T=0
+                while [ "$T" -lt "$4" ]; do
+                  S="$(kubectl -n "$NS" get job "$1" -o jsonpath='{.status.succeeded}' 2>/dev/null)"
+                  F="$(kubectl -n "$NS" get job "$1" -o jsonpath='{.status.failed}' 2>/dev/null)"
+                  [ "${S:-0}" -ge 1 ] && return 0
+                  [ "${F:-0}" -ge 1 ] && return 1
+                  T=$((T+5)); sleep 5
+                done
+                return 1
+              }
+
+              kubectl -n "$NS" delete job -l app=image-sync-run --ignore-not-found >/dev/null 2>&1
+              RESULT=""
+              FAILED=0
+
+              for V in "$INSTALL_VERSION" "$UPGRADE_VERSION"; do
+                K="$(echo "$V" | tr . -)"
+                echo "== version $V"
+
+                if run_tctl "isync-plan-$K" "$V" true 600; then
+                  kubectl -n "$NS" logs "job/isync-plan-$K" > "/tmp/plan-$K.txt" 2>/dev/null
+                else
+                  echo "WARN: could not get the image list of $V ($(kubectl -n $NS logs job/isync-plan-$K 2>&1 | tail -n 2 | tr '\n' ' ')). Will sync."
+                  : > "/tmp/plan-$K.txt"
+                fi
+
+                grep -E '^[A-Za-z0-9._:-]+(/[A-Za-z0-9._-]+)+:[A-Za-z0-9._-]+$' "/tmp/plan-$K.txt" | sort -u > "/tmp/images-$K.txt"
+                TOTAL="$(wc -l < "/tmp/images-$K.txt" | tr -d ' ')"
+                MISSING=0
+                while IFS= read -r IMG; do
+                  P="${IMG#*/}"; NAME="${P%:*}"; TAG="${P##*:}"
+                  CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -I -H "Accept: $ACCEPT" "http://$TARGET_REGISTRY/v2/$NAME/manifests/$TAG")"
+                  if [ "$CODE" != "200" ]; then MISSING=$((MISSING+1)); echo "  missing: $NAME:$TAG (HTTP $CODE)"; fi
+                done < "/tmp/images-$K.txt"
+
+                if [ "$TOTAL" -gt 0 ] && [ "$MISSING" -eq 0 ]; then
+                  echo "SKIP: all $TOTAL images of $V are already in $TARGET_REGISTRY"
+                  RESULT="$RESULT $V=skipped($TOTAL)"
+                  continue
+                fi
+                [ "$TOTAL" -gt 0 ] && echo "SYNC: $MISSING of $TOTAL images of $V are missing"
+
+                if run_tctl "isync-sync-$K" "$V" false 6600; then
+                  echo "OK: synced $V"
+                  RESULT="$RESULT $V=synced"
+                else
+                  echo "FAIL: image sync of $V failed. Last lines:"
+                  kubectl -n "$NS" logs "job/isync-sync-$K" 2>&1 | tail -n 15
+                  RESULT="$RESULT $V=failed"; FAILED=1
+                fi
+              done
+
+              kubectl -n "$NS" delete job -l app=image-sync-run --ignore-not-found >/dev/null 2>&1
+
               CM="preflight-${RUN_ID}"
               NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-              kubectl -n preflight get configmap "$CM" >/dev/null 2>&1 || kubectl -n preflight create configmap "$CM"
-              kubectl -n preflight patch configmap "$CM" --type merge -p \
-                "{\"data\":{\"image-sync\":\"success\",\"image-sync.installVersion\":\"${INSTALL_VERSION}\",\"image-sync.upgradeVersion\":\"${UPGRADE_VERSION}\",\"image-sync.registry\":\"${TARGET_REGISTRY}\",\"image-sync.completedAt\":\"${NOW}\"}}"
+              kubectl -n "$NS" get configmap "$CM" >/dev/null 2>&1 || kubectl -n "$NS" create configmap "$CM" >/dev/null
+              if [ "$FAILED" -eq 0 ]; then STATE=success; else STATE=failed; fi
+              kubectl -n "$NS" patch configmap "$CM" --type merge -p \
+                "{\"data\":{\"image-sync\":\"$STATE\",\"image-sync.versions\":\"${RESULT# }\",\"image-sync.registry\":\"${TARGET_REGISTRY}\",\"image-sync.completedAt\":\"${NOW}\"}}" >/dev/null
+              echo "result:$RESULT"
+              [ "$FAILED" -eq 0 ]

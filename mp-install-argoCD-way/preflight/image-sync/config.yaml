@@ -1,4 +1,5 @@
 # Trigger file for image-sync. Change RUN_ID (or a version), commit, push: the Job runs again.
+# A run only copies a version when some of its images are missing in the registry. Otherwise it skips that version.
 # Both versions are synced: the one we install and the one we upgrade to.
 # Lower-case letters, digits and "-" only in RUN_ID.
 apiVersion: v1
@@ -12,3 +13,5 @@ data:
   UPGRADE_VERSION: "1.14.3020"
   # registry address as the pods see it (docker inspect local-docker-registry, kind network)
   TARGET_REGISTRY: "172.18.0.3:5000"
+  # tctl image (the tag is the version being synced)
+  TCTL_IMAGE: "containers.dl.tetrate.io/tctl"

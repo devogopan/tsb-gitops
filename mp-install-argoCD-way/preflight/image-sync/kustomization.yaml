@@ -6,57 +6,10 @@ resources:
   - rbac.yaml
   - config.yaml
   - job.yaml
-# versions and registry are set once, in config.yaml
-replacements:
-  - source:
-      kind: ConfigMap
-      name: image-sync-config
-      fieldPath: data.INSTALL_VERSION
-    targets:
-      - select:
-          kind: Job
-          name: image-sync
-        fieldPaths:
-          - "spec.template.spec.initContainers.[name=sync-install].image"
-        options:
-          delimiter: ":"
-          index: 1
-  - source:
-      kind: ConfigMap
-      name: image-sync-config
-      fieldPath: data.UPGRADE_VERSION
-    targets:
-      - select:
-          kind: Job
-          name: image-sync
-        fieldPaths:
-          - "spec.template.spec.initContainers.[name=sync-upgrade].image"
-        options:
-          delimiter: ":"
-          index: 1
-  - source:
-      kind: ConfigMap
-      name: image-sync-config
-      fieldPath: data.TARGET_REGISTRY
-    targets:
-      - select:
-          kind: Job
-          name: image-sync
-        fieldPaths:
-          - "spec.template.spec.initContainers.[name=sync-install].args.3"
-        options:
-          delimiter: "="
-          index: 1
-  - source:
-      kind: ConfigMap
-      name: image-sync-config
-      fieldPath: data.TARGET_REGISTRY
-    targets:
-      - select:
-          kind: Job
-          name: image-sync
-        fieldPaths:
-          - "spec.template.spec.initContainers.[name=sync-upgrade].args.3"
-        options:
-          delimiter: "="
-          index: 1
+# template of the tctl Jobs, mounted into the image-sync Job
+configMapGenerator:
+  - name: image-sync-tctl-template
+    files:
+      - tctl-job.tmpl
+generatorOptions:
+  disableNameSuffixHash: true

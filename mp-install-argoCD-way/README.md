@@ -7,8 +7,7 @@ images in the local registry, Vault reachable, external cert-manager, External S
 
 ## Files
 - `SETUP.md`: manual setup (kind, Postgres, ES, Argo CD, registry, Vault).
-- `PREFLIGHT.md`: cert-manager, ESO, image-sync and the checks, all installed by Argo CD.
-- `preflight/verify/`: independent Job that tests every preflight item live (see PREFLIGHT.md, section 5).
+- `PREFLIGHT.md`: cert-manager, ESO, PKI issuers, image-sync, the checks and the independent verify, installed by Argo CD in waves from one root Application (`preflight/prereqs/`).
 - `PLAN.md`: the plan.
 
 The preflight Job fails (and the Argo CD sync with it) on any FAIL. A WARN does not fail it.

@@ -1,20 +1,20 @@
-# Independent check that the preflight items really work. Apply by hand once:
-#   kubectl -n argocd apply -f mp-install-argoCD-way/preflight/verify-application.yaml
-# It does not read the preflight Job or its ConfigMap. Every item is tested live (see verify/job.yaml).
+# Wave 2. Copies the TSB images to the local registry. Needs the ESO store (Tetrate credentials from Vault).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: mp-install-verify
+  name: mp-install-image-sync
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
 spec:
   project: tsb
   source:
     repoURL: git@github.com:devogopan/tsb-gitops.git
     targetRevision: main
-    path: mp-install-argoCD-way/preflight/verify
+    path: mp-install-argoCD-way/preflight/image-sync
   destination:
     server: https://kubernetes.default.svc
-    namespace: preflight-verify
+    namespace: preflight
   syncPolicy:
     automated:
       prune: false

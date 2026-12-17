@@ -57,6 +57,13 @@ Add the repo:
 argocd repo add git@github.com:devogopan/tsb-gitops.git --ssh-private-key-path ~/.ssh/id_ed25519
 ```
 
+Health check for child Applications. Without it, the sync waves in the preflight do not wait for each other:
+
+```bash
+kubectl -n argocd patch configmap argocd-cm --type merge -p '{"data":{"resource.customizations.health.argoproj.io_Application":"hs = {}\nhs.status = \"Progressing\"\nhs.message = \"\"\nif obj.status ~= nil then\n  if obj.status.health ~= nil then\n    hs.status = obj.status.health.status\n    if obj.status.health.message ~= nil then\n      hs.message = obj.status.health.message\n    end\n  end\nend\nreturn hs\n"}}'
+kubectl -n argocd rollout restart statefulset/argocd-application-controller
+```
+
 Create the AppProject (run from `tsb-gitops/`):
 
 ```bash
@@ -223,4 +230,4 @@ Check from the laptop (the preflight checks it from the cluster later):
 curl -s http://localhost:8200/v1/sys/health | jq '.initialized, .sealed'
 ```
 
-Next: `PREFLIGHT.md` (cert-manager, ESO, images and the checks are installed by Argo CD).
+Next: `PREFLIGHT.md` (cert-manager, ESO, PKI issuers, images and the checks are installed by Argo CD).

@@ -1,12 +1,13 @@
-# cert-manager from the Jetstack chart. Apply by hand once:
-#   kubectl -n argocd apply -f mp-install-argoCD-way/preflight/prereqs/cert-manager-application.yaml
-# Skip this file if the customer brings its own cert-manager.
+# Wave 0. cert-manager from the Jetstack chart. Part of prereqs-root (prereqs/root-application.yaml).
+# Remove this file if the customer brings its own cert-manager.
 # releaseName cert-manager, so the ServiceAccount is "cert-manager" (the Vault role is bound to it).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: cert-manager
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
 spec:
   project: mp-install-prereqs
   source:

@@ -1,10 +1,11 @@
-# One Application per folder in preflight/clusters/. Folder name = Argo CD cluster name.
-# Apply by hand once:  kubectl -n argocd apply -f mp-install-argoCD-way/preflight/applicationset.yaml
+# Wave 3. One Application per folder in preflight/clusters/. Folder name = Argo CD cluster name.
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
   name: mp-install-preflight
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
 spec:
   generators:
     - git:

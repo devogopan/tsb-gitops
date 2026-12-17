@@ -5,6 +5,7 @@
 #   vault        health, then the Kubernetes login of the cert-manager and ESO roles with a real token,
 #                a real certificate signing with pki_tsb_certs, a real KV read, the X certificate (pathlen:1)
 #   cert-manager it issues a self-signed test Certificate
+#   pki          the ClusterIssuers vault-tsb-certs (Y) and vault-istio-ca (X) are Ready and each issues a test Certificate
 #   ESO          the ClusterSecretStore is Ready and the ExternalSecrets produced their Secrets
 #   postgres     login and a temp table write/read with the password delivered by ESO
 #   elasticsearch login, health, index a document, read it back, delete the index
@@ -179,6 +180,24 @@ spec:
               kc delete certificate verify-cert --ignore-not-found >/dev/null 2>&1
               kc delete issuer verify-selfsigned --ignore-not-found >/dev/null 2>&1
               kc delete secret verify-cert-tls --ignore-not-found >/dev/null 2>&1
+
+              # ---- PKI issuers: Ready, and each one really issues
+              issue_test() {  # issuer isCA
+                kc delete certificate verify-pki --ignore-not-found >/dev/null 2>&1
+                kc delete secret verify-pki-tls --ignore-not-found >/dev/null 2>&1
+                R="$(kubectl get clusterissuer "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
+                if [ "$R" != "True" ]; then p FAIL "pki: ClusterIssuer $1 is not Ready (status '${R:-missing}')"; return 0; fi
+                printf '{"apiVersion":"cert-manager.io/v1","kind":"Certificate","metadata":{"name":"verify-pki"},"spec":{"secretName":"verify-pki-tls","commonName":"%s","isCA":%s,"issuerRef":{"name":"%s","kind":"ClusterIssuer"}}}' "$SIGN_CN" "$2" "$1" | kc create -f - >/tmp/pki.err 2>&1
+                if kc wait certificate/verify-pki --for=condition=Ready --timeout=60s >/dev/null 2>&1; then
+                  p PASS "pki: ClusterIssuer $1 is Ready and issued a test Certificate through Vault"
+                else
+                  p FAIL "pki: ClusterIssuer $1 is Ready but the test Certificate did not issue: $(kc get certificate verify-pki -o jsonpath='{.status.conditions[0].message}' 2>/dev/null | head -c 200) $(head -c 100 /tmp/pki.err)"
+                fi
+                kc delete certificate verify-pki --ignore-not-found >/dev/null 2>&1
+                kc delete secret verify-pki-tls --ignore-not-found >/dev/null 2>&1
+              }
+              issue_test vault-tsb-certs false
+              issue_test vault-istio-ca true
 
               # ---- ESO
               S="$(kubectl get clustersecretstore vault-backend -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
