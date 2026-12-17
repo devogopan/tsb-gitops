@@ -57,10 +57,10 @@ Add the repo:
 argocd repo add git@github.com:devogopan/tsb-gitops.git --ssh-private-key-path ~/.ssh/id_ed25519
 ```
 
-Health check for child Applications. Without it, the sync waves in the preflight do not wait for each other:
+Health check for child Applications. Without it, the sync waves in the preflight do not wait for each other (run from `tsb-gitops/`):
 
 ```bash
-kubectl -n argocd patch configmap argocd-cm --type merge -p '{"data":{"resource.customizations.health.argoproj.io_Application":"hs = {}\nhs.status = \"Progressing\"\nhs.message = \"\"\nif obj.status ~= nil then\n  if obj.status.health ~= nil then\n    hs.status = obj.status.health.status\n    if obj.status.health.message ~= nil then\n      hs.message = obj.status.health.message\n    end\n  end\nend\nreturn hs\n"}}'
+kubectl -n argocd patch configmap argocd-cm --type merge --patch-file mp-install-argoCD-way/argocd-cm-health.yaml
 kubectl -n argocd rollout restart statefulset/argocd-application-controller
 ```
 
