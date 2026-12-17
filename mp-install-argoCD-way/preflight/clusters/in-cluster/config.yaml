@@ -10,7 +10,7 @@ metadata:
   name: mp-install-preflight-config
   namespace: preflight
 data:
-  RUN_ID: "run-001"
+  RUN_ID: "run-002"
   TSB_VERSIONS: "1.14.3005 1.14.3020"      # install version and upgrade version
 
   # 1. Images in the local registry. Address as the PODS see it (not localhost).
