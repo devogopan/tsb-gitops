@@ -1,0 +1,76 @@
+# Read-only. The postflight reads status and metadata of MP objects. It cannot read any Secret and cannot change anything in tsb.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mp-postflight
+  namespace: postflight
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mp-postflight-result
+  namespace: postflight
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mp-postflight-result
+  namespace: postflight
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mp-postflight-result}
+subjects:
+  - {kind: ServiceAccount, name: mp-postflight, namespace: postflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mp-postflight-read
+  namespace: tsb
+rules:
+  - apiGroups: ["install.tetrate.io"]
+    resources: ["managementplanes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["get", "list"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mp-postflight-read
+  namespace: tsb
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mp-postflight-read}
+subjects:
+  - {kind: ServiceAccount, name: mp-postflight, namespace: postflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mp-postflight
+rules:
+  - apiGroups: ["cert-manager.io"]
+    resources: ["clusterissuers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["clustersecretstores"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mp-postflight
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: mp-postflight}
+subjects:
+  - {kind: ServiceAccount, name: mp-postflight, namespace: postflight}

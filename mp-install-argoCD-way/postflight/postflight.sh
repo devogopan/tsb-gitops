@@ -1,0 +1,107 @@
+#!/bin/sh
+# Postflight check of the Management Plane. Read-only. It runs every hour (CronJob) and at every sync of the Application.
+#   1 ManagementPlane   phase INSTALLED, every component INSTALLED, the expected version
+#   2 workloads         every Deployment in tsb is ready, no pod crash-looping, restarts counted (WARN)
+#   3 certificates      every Certificate in tsb is Ready, none close to expiry
+#   4 issuers and ESO   ClusterIssuers and the ClusterSecretStore are Ready, the ExternalSecrets of tsb are synced
+#   5 vault             reachable, unsealed
+#   6 front envoy       answers over TLS and its certificate chain verifies against the public certificate of Y
+# SECURITY: it never reads a Secret, never gets a Vault token and never prints a value. It reads status only.
+# PASS / WARN / FAIL lines. The result goes to ConfigMap mp-postflight-last. Exit 1 on any FAIL.
+set -u
+NS="$MP_NAMESPACE"
+D="$(mktemp -d)"; : > "$D/fail"; : > "$D/warn"
+pass() { echo "PASS: $1"; }
+warn() { echo "WARN: $1"; printf '%s\n' "$1" >> "$D/warn"; }
+fail() { echo "FAIL: $1"; printf '%s\n' "$1" >> "$D/fail"; }
+join() { tr '\n' '|' | sed 's/|$//'; }
+for t in kubectl jq curl; do command -v "$t" >/dev/null 2>&1 || { echo "missing tool in image: $t"; exit 1; }; done
+command -v openssl >/dev/null 2>&1 || apk add --no-cache openssl >/dev/null 2>&1 || true
+echo "postflight $(date -u +%Y-%m-%dT%H:%M:%SZ) expected version $EXPECTED_VERSION"
+
+# ---------- 1. ManagementPlane ----------
+if kubectl -n "$NS" get managementplane "$MP_NAME" -o json > "$D/mp.json" 2>"$D/mp.err"; then
+  phase="$(jq -r '.status.phase // "unknown"' "$D/mp.json")"
+  if [ "$phase" = "INSTALLED" ]; then pass "managementplane: phase INSTALLED"; else fail "managementplane: phase is $phase"; fi
+  bad="$(jq -r '[.status.components | .. | objects | select(has("status")) | select(.status != "INSTALLED") | .status] | length' "$D/mp.json")"
+  total="$(jq -r '[.status.components | .. | objects | select(has("status"))] | length' "$D/mp.json")"
+  if [ "$total" -gt 0 ] && [ "$bad" = 0 ]; then pass "managementplane: all $total components INSTALLED"; else fail "managementplane: $bad of $total components are not INSTALLED"; fi
+  ver="$(jq -r '.status.tsbVersion // "unknown"' "$D/mp.json")"
+  if [ "$ver" = "v$EXPECTED_VERSION" ]; then pass "managementplane: version $ver"; else fail "managementplane: version is $ver, expected v$EXPECTED_VERSION"; fi
+else
+  fail "managementplane: cannot read $NS/$MP_NAME: $(head -c 200 "$D/mp.err" | tr '\n' ' ')"
+fi
+
+# ---------- 2. workloads ----------
+kubectl -n "$NS" get deploy -o json > "$D/deploy.json" 2>/dev/null
+notready="$(jq -r '[.items[] | select((.status.readyReplicas // 0) < (.spec.replicas // 1)) | .metadata.name] | join(" ")' "$D/deploy.json")"
+n="$(jq '.items | length' "$D/deploy.json")"
+if [ "$n" -gt 0 ] && [ -z "$notready" ]; then pass "workloads: all $n Deployments ready in $NS"; else fail "workloads: not ready in $NS: ${notready:-no Deployments found}"; fi
+kubectl -n "$NS" get pods -o json > "$D/pods.json" 2>/dev/null
+crash="$(jq -r '[.items[] | .metadata.name as $p | (.status.containerStatuses // [])[] | select(.state.waiting.reason == "CrashLoopBackOff" or .state.waiting.reason == "ImagePullBackOff" or .state.waiting.reason == "ErrImagePull") | $p] | unique | join(" ")' "$D/pods.json")"
+if [ -z "$crash" ]; then pass "workloads: no pod crash-looping or failing to pull"; else fail "workloads: pods failing: $crash"; fi
+restarts="$(jq -r --argjson m "$RESTART_WARN" '[.items[] | .metadata.name as $p | (.status.containerStatuses // [])[] | select(.restartCount > $m) | "\($p)(\(.restartCount))"] | join(" ")' "$D/pods.json")"
+if [ -z "$restarts" ]; then pass "workloads: no container restarted more than $RESTART_WARN times"; else warn "workloads: many restarts: $restarts"; fi
+
+# ---------- 3. certificates ----------
+kubectl -n "$NS" get certificate -o json > "$D/certs.json" 2>/dev/null
+nc="$(jq '.items | length' "$D/certs.json")"
+notrdy="$(jq -r '[.items[] | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | .metadata.name] | join(" ")' "$D/certs.json")"
+if [ "$nc" -gt 0 ] && [ -z "$notrdy" ]; then pass "certificates: all $nc Certificates Ready in $NS"; else fail "certificates: not Ready: ${notrdy:-none found}"; fi
+soon="$(jq -r --argjson w "$EXPIRY_WARN_DAYS" '[.items[] | select(.status.notAfter) | {n: .metadata.name, d: (((.status.notAfter | fromdateiso8601) - now) / 86400 | floor)} | select(.d < $w) | "\(.n)(\(.d)d)"] | join(" ")' "$D/certs.json")"
+gone="$(jq -r '[.items[] | select(.status.notAfter) | {n: .metadata.name, d: (((.status.notAfter | fromdateiso8601) - now) / 86400 | floor)} | select(.d < 3) | "\(.n)(\(.d)d)"] | join(" ")' "$D/certs.json")"
+if [ -n "$gone" ]; then fail "certificates: expire in less than 3 days: $gone"
+elif [ -n "$soon" ]; then warn "certificates: expire in less than $EXPIRY_WARN_DAYS days: $soon"
+else pass "certificates: none expires within $EXPIRY_WARN_DAYS days"; fi
+
+# ---------- 4. issuers and ESO ----------
+for iss in $ISSUERS; do
+  r="$(kubectl get clusterissuer "$iss" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
+  if [ "$r" = "True" ]; then pass "issuer: ClusterIssuer $iss is Ready"; else fail "issuer: ClusterIssuer $iss is not Ready (status '${r:-missing}')"; fi
+done
+r="$(kubectl get clustersecretstore "$ESO_STORE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
+if [ "$r" = "True" ]; then pass "eso: ClusterSecretStore $ESO_STORE is Ready"; else fail "eso: ClusterSecretStore $ESO_STORE is not Ready (status '${r:-missing}')"; fi
+kubectl -n "$NS" get externalsecret -o json > "$D/es.json" 2>/dev/null
+notsync="$(jq -r '[.items[] | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | .metadata.name] | join(" ")' "$D/es.json")"
+ne="$(jq '.items | length' "$D/es.json")"
+if [ "$ne" -gt 0 ] && [ -z "$notsync" ]; then pass "eso: all $ne ExternalSecrets in $NS are synced"; else fail "eso: ExternalSecrets not synced in $NS: ${notsync:-none found}"; fi
+
+# ---------- 5. vault ----------
+code="$(curl -s --max-time 10 -o "$D/vault.json" -w '%{http_code}' "$VAULT_ADDR/v1/sys/health" 2>/dev/null || true)"
+case "$code" in
+  200) pass "vault: $VAULT_ADDR reachable, initialized, unsealed" ;;
+  429) warn "vault: $VAULT_ADDR is a standby node" ;;
+  503) fail "vault: $VAULT_ADDR is sealed" ;;
+  501) fail "vault: $VAULT_ADDR is not initialized" ;;
+  *)   fail "vault: $VAULT_ADDR not reachable from the cluster (answered '${code:-none}')" ;;
+esac
+
+# ---------- 6. front envoy ----------
+http="$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' "https://$ENVOY_ADDR/" 2>/dev/null || true)"
+case "$http" in
+  000|"") fail "envoy: https://$ENVOY_ADDR/ does not answer" ;;
+  5??)    fail "envoy: https://$ENVOY_ADDR/ answered $http" ;;
+  *)      pass "envoy: https://$ENVOY_ADDR/ answers (HTTP $http)" ;;
+esac
+curl -s --max-time 10 "$VAULT_ADDR/v1/pki_tsb_certs/ca/pem" > "$D/y.pem" 2>/dev/null
+if command -v openssl >/dev/null 2>&1 && [ -s "$D/y.pem" ]; then
+  out="$(echo | openssl s_client -connect "$ENVOY_ADDR" -CAfile "$D/y.pem" -partial_chain 2>/dev/null | grep -E 'Verify return code|Verification' | head -1)"
+  case "$out" in
+    *"return code: 0"*|*"Verification: OK"*) pass "envoy: the certificate served by the front envoy verifies against Y" ;;
+    *) fail "envoy: the certificate served by the front envoy does not verify against Y (${out:-no answer})" ;;
+  esac
+else
+  warn "envoy: certificate chain not checked (no openssl, or Vault did not return the certificate of Y)"
+fi
+
+# ---------- result ----------
+NF="$(wc -l < "$D/fail" | tr -d ' ')"; NW="$(wc -l < "$D/warn" | tr -d ' ')"
+if [ "$NF" = 0 ]; then RESULT=pass; else RESULT=fail; fi
+echo "RESULT: $RESULT ($NF failures, $NW warnings)"
+CM=mp-postflight-last
+kubectl -n postflight get configmap "$CM" >/dev/null 2>&1 || kubectl -n postflight create configmap "$CM" >/dev/null 2>&1
+kubectl -n postflight patch configmap "$CM" --type merge -p "$(jq -nc \
+  --arg r "$RESULT" --arg f "$(join < "$D/fail")" --arg w "$(join < "$D/warn")" \
+  --arg v "$EXPECTED_VERSION" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  '{data: {result: $r, failures: $f, warnings: $w, expectedVersion: $v, completedAt: $t}}')" >/dev/null 2>&1
+[ "$NF" = 0 ]

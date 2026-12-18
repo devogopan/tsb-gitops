@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# no "namespace:" here on purpose: rbac.yaml has a Role in the tsb namespace
+resources:
+  - config.yaml
+  - rbac.yaml
+  - cronjob.yaml
+  - job.yaml
+# one script for the CronJob and for the Job that runs at every sync
+configMapGenerator:
+  - name: mp-postflight-script
+    namespace: postflight
+    files:
+      - postflight.sh

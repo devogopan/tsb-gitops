@@ -14,6 +14,7 @@
 #   4 versions    both versions render, install and upgrade CRs are the same except the labels
 #   5 selector    the mp Application points to a rendered version and its second path exists
 #   6 guards      the safety stops work: a Secret in values, a stale render, a bad customization file   [full only]
+#   8 postflight the hourly check of the running MP: script, CronJob, read-only RBAC, expected version
 #   7 security    no Job can read a Secret or mint a token, credentials are hooks the Jobs delete, the store is restricted,
 #                 and (full only) the ExternalSecret templates produce the same Secrets as the chart, with fake values
 set -uo pipefail
@@ -259,6 +260,26 @@ PY
   fi
   rm -rf "$TT"
 fi
+
+# ---------------------------------------------------------------------------------------------------------------------
+section "8 postflight"
+PF=../postflight
+yes "postflight script has valid shell syntax"      sh -n $PF/postflight.sh
+if command -v kubectl >/dev/null; then yes "postflight kustomization renders" sh -c "kubectl kustomize $PF >/dev/null"; fi
+eq  "postflight version is the version the mp Application installs" "$mver" "$(yq -r '.data.EXPECTED_VERSION' $PF/config.yaml)"
+eq  "CronJob runs every hour"                       "0 * * * *" "$(yq -r '.spec.schedule' $PF/cronjob.yaml)"
+eq  "CronJob does not overlap itself"               "Forbid" "$(yq -r '.spec.concurrencyPolicy' $PF/cronjob.yaml)"
+eq  "CronJob is not suspended in Git"               "null" "$(yq '.spec.suspend' $PF/cronjob.yaml)"
+eq  "CronJob and the sync Job use the same script"  "mp-postflight-script" "$(yq -r '.spec.jobTemplate.spec.template.spec.volumes[0].configMap.name' $PF/cronjob.yaml)"
+eq  "the sync Job uses the same script"             "mp-postflight-script" "$(yq -r '.spec.template.spec.volumes[0].configMap.name' $PF/job.yaml)"
+eq  "the sync Job is a Sync hook (runs at every sync)" "Sync" "$(yq -r '.metadata.annotations["argocd.argoproj.io/hook"]' $PF/job.yaml)"
+yes "postflight Application parses and reads the postflight folder" test "$(yq -r '.spec.source.path' $PF/application.yaml)" = "mp-install-argoCD-way/postflight"
+eq  "postflight Application syncs automatically, no prune" "false" "$(yq '.spec.syncPolicy.automated.prune' $PF/application.yaml)"
+eq  "no Role grants any verb on Secrets"            "0" "$(yq -r 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select(.resources[] == "secrets") | .verbs[]' $PF/rbac.yaml | grep -v '^---$' | wc -l | tr -d ' ')"
+eq  "no write verb in the tsb Role (read-only)"     "0" "$(yq -r 'select(.kind == "Role" and .metadata.namespace == "tsb") | .rules[] | .verbs[]' $PF/rbac.yaml | grep -v '^---$' | grep -Ev '^(get|list)$' | wc -l | tr -d ' ')"
+no  "no permission to create service account tokens" grep -q 'serviceaccounts/token' $PF/rbac.yaml
+no  "the script never reads a Secret"               grep -Eq 'get secret|get secrets' $PF/postflight.sh
+no  "the script never asks for a token"             grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $PF/postflight.sh
 
 echo
 if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; exit 0; fi

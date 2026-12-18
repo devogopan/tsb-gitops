@@ -110,7 +110,7 @@ Never delete `cert-manager`, `external-secrets` or the issuers: the MP and the r
 ## 4. Start again from a clean state
 
 Keeps kind, Postgres, ES, Argo CD, Vault and the registry. The images stay in the registry, so image-sync skips the copy.
-If the MP is installed, it is not part of this. Remove it first (`install/INSTALL-MP.md`, section 7).
+If the MP is installed, it is not part of this. Remove it first (`install/INSTALL-MP.md`, section 8), and the postflight Application (`argocd app delete mp-postflight --cascade`, then `kubectl delete ns postflight`).
 
 Delete the ExternalSecrets first. They have a finalizer that only the ESO controller can remove.
 If the ESO namespace goes first, the namespace hangs in Terminating (`externalsecrets.external-secrets.io/externalsecret-cleanup`).

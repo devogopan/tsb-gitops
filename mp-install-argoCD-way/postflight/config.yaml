@@ -1,0 +1,17 @@
+# Settings of the postflight check of the Management Plane.
+# EXPECTED_VERSION must be the version that install/argocd/mp-application.yaml installs (./test.sh checks it). Change both when you upgrade.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mp-postflight-config
+  namespace: postflight
+data:
+  EXPECTED_VERSION: "1.14.3005"
+  MP_NAMESPACE: "tsb"
+  MP_NAME: "managementplane"
+  ISSUERS: "vault-tsb-certs vault-istio-ca"
+  ESO_STORE: "vault-backend"
+  VAULT_ADDR: "http://172.18.0.4:8200"           # as the pods see it
+  ENVOY_ADDR: "envoy.tsb.svc.cluster.local:8443"  # the front envoy, through the Service
+  RESTART_WARN: "5"                               # WARN when a container restarted more than this
+  EXPIRY_WARN_DAYS: "15"                          # WARN when a certificate expires in fewer days. FAIL below 3

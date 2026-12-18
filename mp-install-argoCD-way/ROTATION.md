@@ -10,8 +10,8 @@ Everything that lives in Vault, and how to replace it. `v` is the helper from `S
 |---|---|---|---|
 | admin, Postgres, ES passwords | Vault KV `secret/tsb/*` | no expiry | manual, on schedule or leak (sections 1 to 3) |
 | Tetrate API key | Vault KV `secret/tsb/tetrate` | set by Tetrate | manual (section 4) |
-| `tsb-certs` (front envoy) | cert-manager, signed by Y | cert-manager default | automatic. Force: section 5 |
-| `istio-intermediate-ca-<cluster>` | cert-manager, signed by X | cert-manager default | automatic. Force: section 5 |
+| `tsb-certs` (front envoy) | cert-manager, signed by Y | 90 days (cert-manager default), renewed after 60 | automatic. Force: section 5 |
+| `istio-intermediate-ca-<cluster>` | cert-manager, signed by X | cert-manager default (90 days), renewed after 60 | automatic. Force: section 5 |
 | Y (`pki_tsb_certs`) and X (`pki_tsb`) | Vault, signed by R | 1825 days in the lab | manual, before expiry (section 6) |
 | Root R | laptop only, `~/pki-R` | 7300 days in the lab | emergency only (section 7) |
 | Vault reviewer token | Vault `auth/kubernetes/config` | 1 year (`--duration=8760h`) | manual, yearly (section 8) |

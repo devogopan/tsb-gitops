@@ -46,7 +46,7 @@ install/                   everything for the MP install
   secrets/<env>/           ExternalSecrets (admin, postgres, elastic), no values
   argocd/mp-application.yaml  the Application of the Management Plane: manual sync, not part of the root. The version is its path
 root-application.yaml      the one Application to apply for the preflight: it holds preflight/prereqs/apps (waves 0 to 3)
-postflight/                later, same style as preflight
+postflight/                the hourly check of the running MP: CronJob plus a sync hook Job, one script, read-only (application.yaml is applied by hand after the MP install)
 docs/                      prerequisites, limitations, rotation (for CCRE review)
 ```
 

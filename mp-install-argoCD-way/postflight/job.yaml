@@ -1,0 +1,32 @@
+# The run at every sync of the Application (the first sync, a manual sync, a change in Git). Same script as the CronJob.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mp-postflight-now
+  namespace: postflight
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-options: ServerSideApply=false
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: mp-postflight
+      volumes:
+        - name: script
+          configMap: {name: mp-postflight-script}
+      containers:
+        - name: postflight
+          image: docker.io/alpine/k8s:1.34.13
+          envFrom:
+            - configMapRef: {name: mp-postflight-config}
+          volumeMounts:
+            - {name: script, mountPath: /scripts}
+          command: ["/bin/sh", "/scripts/postflight.sh"]
