@@ -14,6 +14,7 @@ data:
   REGISTRY_URL: "http://172.18.0.3:5000"
   PULL_REGISTRY: "localhost:5000"
   IMAGE_NAMES: "tsboperator-server"       # pulled by the node as a real test. Also used if image-sync left no list.
+  IMAGE_LIST_WAIT: "300"                  # seconds to wait for the lists of image-sync before the check falls back to IMAGE_NAMES
 
   # Vault (docker, outside the cluster), as the pods see it.
   VAULT_ADDR: "http://172.18.0.4:8200"

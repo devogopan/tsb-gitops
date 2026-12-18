@@ -25,7 +25,7 @@ metadata:
     argocd.argoproj.io/sync-options: ServerSideApply=false
 spec:
   backoffLimit: 0
-  activeDeadlineSeconds: 900
+  activeDeadlineSeconds: 1500
   template:
     metadata:
       annotations:
@@ -130,6 +130,13 @@ spec:
                 if [ "$code" != "200" ]; then fail "images: registry $REGISTRY_URL/v2/ answered '$code' (from inside the cluster)"; return; fi
                 pass "images: registry $REGISTRY_URL reachable"
                 accept='application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json'
+                # image-sync may still be running (it is a sibling Application). Wait for its image lists.
+                w=0
+                until kc get configmap image-sync-images >/dev/null 2>&1; do
+                  [ "$w" -ge "${IMAGE_LIST_WAIT:-300}" ] && break
+                  [ "$w" = 0 ] && echo "INFO: waiting for the image lists of image-sync (up to ${IMAGE_LIST_WAIT:-300}s)"
+                  w=$((w + 10)); sleep 10
+                done
                 lists="$(kc get configmap image-sync-images -o json 2>/dev/null || true)"
                 for ver in $TSB_VERSIONS; do
                   list="$(echo "$lists" | jq -r --arg v "$ver" '.data[$v] // empty' 2>/dev/null || true)"
