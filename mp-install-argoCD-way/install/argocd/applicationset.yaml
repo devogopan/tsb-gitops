@@ -1,0 +1,52 @@
+# One Application per environment that has environments/<env>/active.yaml. Apply by hand once:
+#   kubectl -n argocd apply -f mp-install-argoCD-way/install/argocd/applicationset.yaml
+#
+# Each generated Application deploys manifests/<env>/<version>/ where <version> is the one line of active.yaml.
+# Change that line in a commit and the Application shows OutOfSync. Syncing stays manual: nothing is applied until a person syncs.
+#
+# - requeueAfterSeconds: 60 -> the ApplicationSet re-reads Git every minute.
+# - No automated sync, no prune, no resources-finalizer on the generated Applications. Deleting one must leave the MP running.
+# - preserveResourcesOnDeletion: deleting this ApplicationSet deletes the Applications but NOT what they deployed.
+# - Server-side apply: nothing was installed by Helm, so there is no other owner of these objects.
+# - The operator writes status and defaults into the ManagementPlane CR: status is ignored in the comparison.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: mp
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  generators:
+    - git:
+        repoURL: git@github.com:devogopan/tsb-gitops.git
+        revision: main
+        requeueAfterSeconds: 60
+        files:
+          - path: mp-install-argoCD-way/install/environments/*/active.yaml
+  template:
+    metadata:
+      name: '{{ .appName }}'
+    spec:
+      project: tsb
+      source:
+        repoURL: git@github.com:devogopan/tsb-gitops.git
+        targetRevision: main
+        path: 'mp-install-argoCD-way/install/manifests/{{ .path.basename }}/{{ .version }}'
+      destination:
+        server: '{{ .server }}'
+        namespace: tsb
+      syncPolicy:
+        syncOptions:
+          - ServerSideApply=true
+          - CreateNamespace=true
+        retry:
+          limit: 3
+          backoff: {duration: 30s, factor: 2, maxDuration: 5m}
+      ignoreDifferences:
+        - group: install.tetrate.io
+          kind: ManagementPlane
+          jsonPointers:
+            - /status

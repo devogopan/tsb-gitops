@@ -1,0 +1,44 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: managementplanes.install.tetrate.io
+  labels:
+    platform.tsb.tetrate.io/component: init
+    platform.tsb.tetrate.io/plane: management
+spec:
+  group: install.tetrate.io
+  names:
+    kind: ManagementPlane
+    listKind: ManagementPlaneList
+    plural: managementplanes
+    shortNames:
+      - management
+    singular: managementplane
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              description:
+                "Specification of the desired state of the TSB Management Plane resource.
+                More info: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#spec-and-status"
+              type: object
+              x-kubernetes-preserve-unknown-fields: true
+            status:
+              description: "The observed state of the ManagementPlane resource."
+              type: object
+              x-kubernetes-preserve-unknown-fields: true
+      subresources:
+        status: {}
+status:
+  acceptedNames:
+    kind: ""
+    plural: ""
+  conditions: []
+  storedVersions: []

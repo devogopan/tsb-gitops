@@ -1,0 +1,9 @@
+# Customization: applied to every 1.14.x version. A plain yq expression (not a values file): this one moves a field.
+# Listed under families."1.14" in versions.yaml.
+#
+# The 1.14 operator rewrites certIssuer.selfSigned to certIssuer.defaultIssuer.selfSigned in the live CR by itself.
+# If Git keeps the old field, Argo CD shows the ManagementPlane OutOfSync forever. (Found on the lab cluster, 1.14.3005.)
+# Does nothing when the environment has no certIssuer.selfSigned.
+with(select((.spec.certIssuer // {}) | has("selfSigned"));
+  .spec.certIssuer.defaultIssuer.selfSigned = .spec.certIssuer.selfSigned |
+  del(.spec.certIssuer.selfSigned))

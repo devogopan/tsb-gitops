@@ -13,8 +13,9 @@
 #                                    (versions.yaml: common, family, patches)
 #   manifests/<env>/<version>/*.yaml helm template of the chart with those values (release "mp", namespace "tsb",
 #                                    no hooks, no CRDs, no Secrets)
-#   crds/<version>/*.yaml            the chart's CRDs (information: Argo CD does not apply them in this flow)
-# Argo CD applies manifests/<env>/<active version>/. Everything is committed, so every upgrade and rollback is reviewed Git YAML.
+#   crds/<version>/*.yaml            the chart's CRDs (ManagementPlane). Applied by hand once: kubectl apply --server-side -f crds/<version>/
+# The ManagementPlane CR gets the sync-wave 10, so Argo CD syncs the operator first and the CR after it is healthy.
+# Argo CD applies manifests/<env>/<active version>/. Everything is committed, so every install and upgrade is reviewed Git YAML.
 #
 # Variables (all optional)
 #   CHART_REPO   default https://charts.dl.tetrate.io/public/helm/charts/ (use your mirror if air-gapped)
@@ -105,6 +106,8 @@ render_one() {  # <env> <version>
   # 3. write manifests/<env>/<version>/ (Helm 3 and 4 differ in trailing blank lines: strip them so output is the same everywhere)
   rm -rf "$dest"; mkdir -p "$dest"
   cp "$tmp/$CHART/templates/"*.yaml "$dest/"
+  # the operator must be up before the ManagementPlane CR (its webhook validates the CR)
+  yq -i '.metadata.annotations["argocd.argoproj.io/sync-wave"] = "10"' "$dest/mpcr.yaml"
   local m
   for m in "$dest"/*.yaml; do
     awk '{ a[NR] = $0 } END { n = NR; while (n > 0 && a[n] == "") n--; for (i = 1; i <= n; i++) print a[i] }' "$m" > "$m.tmp"
@@ -133,7 +136,7 @@ if [ "$VER_SEL" = all ]; then
     prev=$v
   done
   if [ -z "$crd_note" ]; then echo "CRDs: identical in all versions"; else
-    echo "CRDs differ between:$crd_note. Argo CD does not apply CRDs here: kubectl apply --server-side -f crds/<version>/ before that hop."
+    echo "CRDs differ between:$crd_note. Argo CD does not apply CRDs here: kubectl apply --server-side -f crds/<version>/ before that version."
   fi
 fi
 

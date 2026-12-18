@@ -1,0 +1,18 @@
+# What render.sh builds.
+#
+# versions   every chart version that gets a folder under manifests/<env>/. The install version and the upgrade version.
+#            Add a version here, run ./render.sh --all, commit.
+# common     customization files applied to EVERY version (none).
+# families   "<major>.<minor>" -> customization files for every version of that family.
+# patches    "<exact version>" -> customization files for that one version (none).
+#            A version gets: environments/<env>/values.yaml, then common, then its family, then its patches, in list order.
+#            A customization is a partial values file (*.yaml, merged under `spec:`) or a yq expression (*.yq).
+versions:
+  - 1.14.3005
+  - 1.14.3020
+
+common: []
+
+families:
+  "1.14":
+    - customizations/1.14-certissuer.yq

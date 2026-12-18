@@ -8,6 +8,7 @@ images in the local registry, Vault (logins, signing), cert-manager, the PKI iss
 ## Files
 - `SETUP.md`: manual setup (kind, Postgres, ES, Argo CD, registry, Vault).
 - `PREFLIGHT.md`: cert-manager, ESO, PKI issuers, image-sync, the check, installed by Argo CD in waves from one root Application (`preflight/prereqs/`).
+- `install/`: everything for the MP install: `INSTALL-MP.md` (the steps), render scripts, values, rendered manifests, CRDs, secrets and the Argo CD files.
 - `PLAN.md`: the plan.
 
 The preflight Job fails (and the Argo CD sync with it) on any FAIL. A WARN does not fail it.

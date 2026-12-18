@@ -1,0 +1,79 @@
+---
+# Source: managementplane/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    platform.tsb.tetrate.io/application: tsb-operator-managementplane
+    platform.tsb.tetrate.io/component: tsb-operator
+    platform.tsb.tetrate.io/plane: management
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/instance: "mp"
+    app.kubernetes.io/version: "1.14.3005"
+    helm.sh/chart: "managementplane-1.14.3005"
+  name: tsb-operator-management-plane
+  namespace: "tsb"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      name: tsb-operator
+  template:
+    metadata:
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "true"
+      labels:
+        name: tsb-operator
+    spec:
+      containers:
+        - args:
+            - management-plane
+            - --deployment-name
+            - tsb-operator-management-plane
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: OPERATOR_NAME
+              value: tsb-operator
+          image: 'localhost:5000/tsboperator-server:1.14.3005'
+          imagePullPolicy: "IfNotPresent"
+          name: tsb-operator
+          resources:
+            limits:
+              cpu: 500m
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          volumeMounts:
+            - mountPath: /tmp
+              name: tmp
+          livenessProbe:
+             initialDelaySeconds: 1
+             periodSeconds: 5
+             tcpSocket:
+                port: 9082
+          readinessProbe:
+             initialDelaySeconds: 5
+             periodSeconds: 5
+             httpGet:
+                port: 9082
+                path: /health
+      serviceAccountName: tsb-operator-management-plane
+      volumes:
+        - emptyDir: {}
+          name: tmp

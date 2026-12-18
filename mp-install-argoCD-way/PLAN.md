@@ -33,17 +33,18 @@ Note: Y for `tsb-certs` is a separate Vault mount (`pki_tsb_certs`), and X for t
 ## 3. Folder layout (inside `mp-install-argoCD-way/`)
 
 ```
-README.md                  short, how to run
-PLAN.md                    this file
-preflight/                 the single check Job (preflight/check/) and image-sync (preflight/image-sync/)
-preflight/prereqs/         root Application + child Applications in sync waves: cert-manager, ESO + store (0), PKI ClusterIssuers (1), image-sync (2), the check (3)
+README.md, SETUP.md, PREFLIGHT.md, PLAN.md
+preflight/                 the single check Job (check/), image-sync (image-sync/), prereqs (prereqs/): root Application and child Applications in sync waves
 preflight-cp/              Job that creates the cluster key before the CP install (see Phase 5)
-environments/<env>/        values-mp.yaml, values-cp.yaml, active.yaml   (no secrets)
-versions.yaml              only 1.14.3005 now
-render.sh, test.sh         flatten and check (copied from mp-upgrade-argoCD-way and trimmed)
-manifests/<env>/1.14.3005/ rendered MP and CP YAML, committed
-crds/1.14.3005/            ManagementPlane CRD from the chart, applied by hand once (server-side). Operator installs the component CRDs after that
-argocd/                    Application / ApplicationSet files
+install/                   everything for the MP install
+  INSTALL-MP.md            the steps
+  environments/<env>/      values.yaml, active.yaml   (no secrets)
+  versions.yaml            1.14.3005 and 1.14.3020
+  render.sh, test.sh       flatten and check (copied from mp-upgrade-argoCD-way and trimmed), apply-customization.sh
+  manifests/<env>/<ver>/   rendered operator and ManagementPlane CR, committed
+  crds/<ver>/              ManagementPlane CRD from the chart, applied by hand once (server-side). Operator installs the component CRDs after that
+  secrets/<env>/           ExternalSecrets (admin, postgres, elastic), no values
+  argocd/                  Application / ApplicationSet files
 postflight/                later, same style as preflight
 docs/                      prerequisites, limitations, rotation (for CCRE review)
 ```

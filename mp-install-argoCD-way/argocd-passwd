@@ -1,4 +1,0 @@
-kubectl -n argocd port-forward svc/argocd-server 8080:443 &
-argocd login localhost:8080 --username admin --insecure
-
-4RbMsa0tvxyhW9nY
