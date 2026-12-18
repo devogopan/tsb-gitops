@@ -6,7 +6,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: image-sync-config
-  namespace: preflight
+  namespace: image-sync
 data:
   RUN_ID: "run-001"
   INSTALL_VERSION: "1.14.3005"

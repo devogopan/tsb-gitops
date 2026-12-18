@@ -2,7 +2,8 @@
 # For each version:
 #   1. a "plan" Job runs "tctl install image-sync --just-print": it only prints the image list of that version
 #   2. every image is looked up in the registry (HEAD of the manifest)
-#   3. the list of every version is saved in ConfigMap image-sync-images (the preflight check uses it)
+#   3. the list of every version is saved in ConfigMap image-sync-images (the preflight check reads it)
+# The Tetrate credentials exist only while this Job runs (ExternalSecret hooks, deleted by the Job at the end).
 #   4. all present: the version is skipped. Some missing (or the list cannot be read): a "sync" Job runs the real copy
 # The tctl Jobs are started from the template in tctl-job.tmpl (ConfigMap image-sync-tctl-template).
 # The Job fails if a tctl Job fails.
@@ -10,7 +11,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: image-sync
-  namespace: preflight
+  namespace: image-sync
   annotations:
     argocd.argoproj.io/hook: Sync
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
@@ -41,7 +42,7 @@ spec:
           args:
             - |
               set -u
-              NS=preflight
+              NS=image-sync
               ACCEPT='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
 
               # start a tctl Job from the template and wait for it. $1 name, $2 version, $3 just-print (true/false), $4 wait seconds
@@ -60,6 +61,12 @@ spec:
                 return 1
               }
 
+              # the credentials live only while this Job runs: delete the two ExternalSecrets (and so their Secrets) on exit, also after a failure
+              cleanup() {
+                kubectl -n "$NS" delete job -l app=image-sync-run --ignore-not-found >/dev/null 2>&1
+                kubectl -n "$NS" delete externalsecret tetrate-sync-creds tetrate-pull --ignore-not-found >/dev/null 2>&1
+              }
+              trap cleanup EXIT
               kubectl -n "$NS" delete job -l app=image-sync-run --ignore-not-found >/dev/null 2>&1
               RESULT=""
               FAILED=0
@@ -106,15 +113,13 @@ spec:
                 fi
               done
 
-              kubectl -n "$NS" delete job -l app=image-sync-run --ignore-not-found >/dev/null 2>&1
-
               # the image lists, for the preflight check (it looks up every image of every version in the registry)
               if [ -n "$LISTS" ]; then
                 # shellcheck disable=SC2086
                 kubectl -n "$NS" create configmap image-sync-images $LISTS --dry-run=client -o yaml | kubectl -n "$NS" apply -f - >/dev/null
               fi
 
-              CM="preflight-${RUN_ID}"
+              CM="image-sync-${RUN_ID}"
               NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
               kubectl -n "$NS" get configmap "$CM" >/dev/null 2>&1 || kubectl -n "$NS" create configmap "$CM" >/dev/null
               if [ "$FAILED" -eq 0 ]; then STATE=success; else STATE=failed; fi

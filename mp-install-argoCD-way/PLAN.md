@@ -34,7 +34,7 @@ Note: Y for `tsb-certs` is a separate Vault mount (`pki_tsb_certs`), and X for t
 
 ```
 README.md, SETUP.md, PREFLIGHT.md, PLAN.md
-preflight/                 the single check Job (check/), image-sync (image-sync/), prereqs (prereqs/): root Application and child Applications in sync waves
+preflight/                 the single check Job (check/), image-sync (image-sync/, own namespace), prereqs (prereqs/): the child Applications in sync waves (incl. mp-secrets)
 preflight-cp/              Job that creates the cluster key before the CP install (see Phase 5)
 install/                   everything for the MP install
   INSTALL-MP.md            the steps
@@ -44,8 +44,8 @@ install/                   everything for the MP install
   manifests/<env>/<ver>/   rendered operator and ManagementPlane CR, committed
   (manifests/ also holds crd.yaml: the ManagementPlane CRD from the chart, wave -5. The operator installs the component CRDs itself)
   secrets/<env>/           ExternalSecrets (admin, postgres, elastic), no values
-  argocd/apps/             mp.yaml: the Application of the Management Plane (wave 4). The version is its path
-root-application.yaml      the one Application to apply: it holds preflight/prereqs/apps and install/argocd/apps
+  argocd/mp-application.yaml  the Application of the Management Plane: manual sync, not part of the root. The version is its path
+root-application.yaml      the one Application to apply for the preflight: it holds preflight/prereqs/apps (waves 0 to 3)
 postflight/                later, same style as preflight
 docs/                      prerequisites, limitations, rotation (for CCRE review)
 ```
@@ -58,7 +58,7 @@ The scripts `render.sh`, `test.sh` and `apply-customization.sh` are copied from 
 1. kind cluster, MetalLB, local registry, images synced (image-sync).
 2. cert-manager v1.21.3, feature gate `ExperimentalCertificateSigningRequestControllers=true`. Installed by an Argo CD Application from the preflight (`preflight/prereqs/`), like image-sync. If the customer brings their own certified cert-manager, we skip this Application. The ClusterIssuers `vault-tsb-certs` (Y) and `vault-istio-ca` (X) are installed from `preflight/prereqs/pki/` in the next wave. They log in to Vault with the cert-manager ServiceAccount (Kubernetes auth), so no token Secret exists.
 
-   Sequencing: one root Application (`mp-install-root`) holds all the child Applications. Sync waves: 0 cert-manager and ESO, 1 PKI issuers, 2 image-sync, 3 the check, 4 the Management Plane. Argo CD waits for each wave to be Healthy. This needs the Application health check in `argocd-cm` (`SETUP.md`, section 3).
+   Sequencing: one root Application (`mp-install-root`) holds the child Applications of the preflight. Sync waves: 0 cert-manager and ESO, 1 PKI issuers, 2 image-sync and the MP Secrets (`mp-secrets`), 3 the check. It stops there. The Management Plane is a separate Application with manual sync. Argo CD waits for each wave to be Healthy. This needs the Application health check in `argocd-cm` (`SETUP.md`, section 3).
 3. Postgres and Elasticsearch (`pg-install.yaml`, `es-install.yaml`). Installed by hand, because at the customer they are outside our control anyway. We only check connectivity, with the preflight.
 4. Vault in docker on the `kind` network. Same reason: outside, by hand. Root R created with openssl. X created in Vault and signed by R. Mount and role for Y (`tsb-server` role). Policies. Only connectivity is checked by preflight.
 5. External Secrets Operator (ESO) 2.15.0, also installed by an Argo CD Application from the preflight, together with the `ClusterSecretStore` that points to Vault. The Vault side (KV values, Kubernetes auth, policies) is manual, in `SETUP.md`.
@@ -85,6 +85,15 @@ ESO becomes a prerequisite, installed like cert-manager (by hand first, then an 
 
 Customer note: ESO's Vault provider and cert-manager's Vault issuer use the native Vault API, which the customer cannot use through their wrapper (risk 1). The lab proves the pattern; production replaces the ESO part with a Job calling the wrapper, to be agreed with Charan.
 
+### Phase 0c. Security rules for the Jobs
+No Job reads a Secret value, gets a Vault token or mints a service account token.
+1. The check proves the Vault logins through status: ClusterIssuer Ready (cert-manager logged in), ClusterSecretStore Ready (ESO logged in), test Certificates issued. It reads only the public certificate of a CertificateRequest.
+2. The credentials a Job needs (check: Postgres and ES, image-sync: Tetrate) come as ExternalSecret hooks that exist only during the run. The Job deletes them at the end and ESO deletes the Secrets with them.
+3. image-sync has its own namespace (`image-sync`), so its credentials are not next to the check. The `vault-backend` store can be used only from `tsb`, `preflight` and `image-sync`.
+4. RBAC: no Role grants read, list or create on Secrets (delete only, by name). `install/test.sh` tests this, and that the scripts never read or print a Secret.
+5. The MP Secrets are checked by status. Their content is tested offline: the ExternalSecret templates must give the same Secrets as the chart (fake values).
+6. Not covered in the lab, to be on the customer hardening list: encryption of Secrets at rest in etcd, Vault audit log, NetworkPolicies, the admin password stored as plain text in Vault (only the hash is in the cluster).
+
 ### Phase 1. Preflight
 One Job (`preflight/check/`) with rules (versions, settings) and live tests: images (every image image-sync listed, plus a real pull by the node), Vault (logins, signing, X), cert-manager (test Certificate), PKI issuers, External Secrets Operator, Postgres, Elasticsearch (write tests). The ESO check confirms the Deployments are ready, the CRDs are present, the version, and (if `ESO_STORE` is set in the config) that the `ClusterSecretStore` is Ready, which means ESO can log in to Vault. Run on the lab and fix what fails. Later we may add: values-file check, Vault PKI role test (sign a throwaway cert).
 
@@ -100,10 +109,10 @@ One Job (`preflight/check/`) with rules (versions, settings) and live tests: ima
 3. Check: `kubectl get clusterissuer` READY True. The preflight check also issues a test Certificate through each one.
 
 ### Phase 4. Management plane
-Only render and test are manual. Everything else is applied by `mp-install-root`.
+Render and test are manual. The preflight is automatic. The sync of the MP is manual, after the preflight was read.
 1. The ManagementPlane CRD is part of the rendered manifests (`crd.yaml`, sync-wave -5, server-side apply). The operator cannot install its own CR definition (it starts only after its Deployment). The component CRDs (XCP, Istio and so on) we expect the operator to install itself; to be confirmed on the lab.
-2. The ExternalSecrets for the admin, Postgres and Elastic Secrets (wave -1) create the Secrets from Vault before the operator starts.
-3. Application `mp`, sync-wave 4 of `mp-install-root`, automated sync (a failed check in wave 3 stops it). Waves inside: CRD -5, ExternalSecrets -1, operator and RBAC 0, ManagementPlane CR 10. This avoids the webhook race we saw in the upgrade demo (CR validated by an operator that is not ready). The version to run is the path of its first source.
+2. The three Secrets (admin, postgres, elastic) are made by ESO from Vault before the MP, by the Application `mp-secrets` (wave 2 of the root). They can be looked at before the sync.
+3. Application `mp` (`install/argocd/mp-application.yaml`): no automated sync, not part of the root. Waves inside: CRD -5, operator and RBAC 0, ManagementPlane CR 10. This avoids the webhook race we saw in the upgrade demo (CR validated by an operator that is not ready). The version to run is the path.
 4. Expected: `tsb-certs` Certificate Ready, issued by Y, chain verifies to R. `istio-intermediate-ca-<cluster>` created only after the cluster is registered.
 
 ### Phase 5. Control plane (same cluster, `in-cluster`)

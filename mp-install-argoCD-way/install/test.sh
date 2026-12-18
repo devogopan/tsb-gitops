@@ -7,13 +7,15 @@
 #
 # Exit 0 = all checks passed. Run it before every push. A failed check names what is wrong.
 #
-#   1 inputs      versions.yaml, customization files, the environment's values, the mp Application, the root Application, the ExternalSecrets
+#   1 inputs      versions.yaml, customization files, the environment's values, the mp and mp-secrets Applications, the root Application, the ExternalSecrets
 #   1b runner     apply-customization.sh on small samples
 #   2 freshness   a fresh render equals what is committed (catches "changed values, forgot to render")   [full only]
 #   3 structure   per environment and version: the 6 objects, no Secret, operator image, CR settings, certIssuer, sync-wave
 #   4 versions    both versions render, install and upgrade CRs are the same except the labels
 #   5 selector    the mp Application points to a rendered version and its second path exists
 #   6 guards      the safety stops work: a Secret in values, a stale render, a bad customization file   [full only]
+#   7 security    no Job can read a Secret or mint a token, credentials are hooks the Jobs delete, the store is restricted,
+#                 and (full only) the ExternalSecret templates produce the same Secrets as the chart, with fake values
 set -uo pipefail
 cd "$(dirname "$0")"
 
@@ -32,7 +34,8 @@ no()      { if "${@:2}" >/dev/null 2>&1; then bad "$1"; else ok "$1"; fi; }
 VERSIONS=$(yq -r '.versions[]' versions.yaml)
 ENVS=$(for f in environments/*/values.yaml; do basename "$(dirname "$f")"; done)
 EXPECTED_FILES="clusterrole.yaml clusterrolebinding.yaml crd.yaml deployment.yaml mpcr.yaml service.yaml serviceaccount.yaml"
-MPAPP=argocd/apps/mp.yaml
+MPAPP=argocd/mp-application.yaml
+PRE=../preflight
 ROOT=../root-application.yaml
 PKI=../preflight/prereqs/pki/clusterissuers.yaml
 
@@ -64,17 +67,20 @@ for e in $ENVS; do
   done
 done
 yes "mp Application parses"                        yq '.' $MPAPP
-eq  "mp Application is in sync-wave 4 (after the check, wave 3)" "4" "$(yq -r '.metadata.annotations["argocd.argoproj.io/sync-wave"]' $MPAPP)"
-eq  "mp Application syncs automatically, no prune" "false" "$(yq '.spec.syncPolicy.automated.prune' $MPAPP)"
+eq  "mp Application has NO automated sync (you sync it by hand)" "null" "$(yq '.spec.syncPolicy.automated' $MPAPP)"
+eq  "mp Application has no sync-wave (it is not part of the root)" "null" "$(yq '.metadata.annotations["argocd.argoproj.io/sync-wave"]' $MPAPP)"
 eq  "mp Application has no finalizer (deleting it must leave the MP running)" "null" "$(yq '.metadata.finalizers' $MPAPP)"
+eq  "mp Application is not in a folder the root reads" "0" "$(grep -l 'name: mp$' $PRE/prereqs/apps/*.yaml 2>/dev/null | wc -l | tr -d ' ')"
 yes "root Application parses"                      yq '.' $ROOT
-eq  "root Application reads the preflight and the install apps" "mp-install-argoCD-way/preflight/prereqs/apps,mp-install-argoCD-way/install/argocd/apps" "$(yq -r '[.spec.sources[].path] | join(",")' $ROOT)"
+eq  "root Application reads only the preflight apps (not the MP)" "mp-install-argoCD-way/preflight/prereqs/apps" "$(yq -r '.spec.source.path' $ROOT)"
 eq  "root Application has no finalizer"            "null" "$(yq '.metadata.finalizers' $ROOT)"
-for f in $(ls ../preflight/prereqs/apps/*.yaml argocd/apps/*.yaml); do
+for f in $PRE/prereqs/apps/*.yaml; do
   yes "$f has a sync-wave"                         test -n "$(yq -r '.metadata.annotations["argocd.argoproj.io/sync-wave"] // ""' $f)"
 done
+eq  "mp-secrets Application is wave 2 (before the check, wave 3)" "2" "$(yq -r '.metadata.annotations["argocd.argoproj.io/sync-wave"]' $PRE/prereqs/apps/mp-secrets.yaml)"
+eq  "mp-secrets Application reads secrets/in-cluster" "mp-install-argoCD-way/install/secrets/in-cluster" "$(yq -r '.spec.source.path' $PRE/prereqs/apps/mp-secrets.yaml)"
+eq  "mp-secrets Application deploys to namespace tsb" "tsb" "$(yq -r '.spec.destination.namespace' $PRE/prereqs/apps/mp-secrets.yaml)"
 eq  "ExternalSecrets create admin, postgres and elastic credentials" "admin-credentials,postgres-credentials,elastic-credentials" "$(yq -r '[.metadata.name] | join(",")' secrets/in-cluster/externalsecrets.yaml | paste -sd, -)"
-eq  "ExternalSecrets run before the operator (sync-wave -1)" "-1" "$(yq -r '.metadata.annotations["argocd.argoproj.io/sync-wave"]' secrets/in-cluster/externalsecrets.yaml | grep -v '^---' | sort -u)"
 eq  "ExternalSecrets are in namespace tsb"       "tsb" "$(yq -r '.metadata.namespace' secrets/in-cluster/externalsecrets.yaml | grep -v '^---' | sort -u)"
 no  "no Secret kind in secrets/ (only ExternalSecrets, no values in Git)" grep -rq '^kind: Secret$' secrets
 
@@ -149,13 +155,12 @@ done
 
 # ---------------------------------------------------------------------------------------------------------------------
 section "5 selector"
-mpath=$(yq -r '.spec.sources[0].path' $MPAPP)
+mpath=$(yq -r '.spec.source.path' $MPAPP)
 mver=${mpath##*/}; menv=$(basename "$(dirname "$mpath")")
 echo "$VERSIONS" | grep -x "$mver" >/dev/null && ok "mp Application version $mver is in versions.yaml" || bad "mp Application version $mver is not in versions.yaml"
 yes "manifests for $menv $mver exist (path of the mp Application)"   test -d "manifests/$menv/$mver"
 yes "values for $menv $mver exist"                                    test -f "values/$menv/$mver.yaml"
-eq  "mp Application second source is the secrets of $menv"            "mp-install-argoCD-way/install/secrets/$menv" "$(yq -r '.spec.sources[1].path' $MPAPP)"
-yes "secrets/$menv exists"                                            test -d "secrets/$menv"
+yes "secrets/$menv exists (read by mp-secrets)"                       test -d "secrets/$menv"
 
 # ---------------------------------------------------------------------------------------------------------------------
 if [ -z "$QUICK" ]; then
@@ -182,6 +187,77 @@ if [ -z "$QUICK" ]; then
     case "$line" in ok\ *) ok "guard: ${line#ok }" ;; FAIL\ *) bad "guard: ${line#FAIL }" ;; esac
   done < "$COPY/guards.txt"
   [ "$(grep -c -E '^(ok|FAIL) ' "$COPY/guards.txt")" = "4" ] || bad "guards: expected 4 guard results, got $(grep -c -E '^(ok|FAIL) ' "$COPY/guards.txt"). Output: $(head -c 600 "$COPY/guards.txt")"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------------
+section "7 security"
+CHK=$PRE/check; ISY=$PRE/image-sync
+for d in $CHK $ISY; do
+  n=$(basename $d)
+  eq "$n: no Role grants read, create or list on Secrets (delete by name only)" "0" "$(yq -r 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select(.resources[] == "secrets") | .verbs[]' $d/rbac.yaml | grep -v '^---$' | grep -v '^delete$' | wc -l | tr -d ' ')"
+  eq "$n: every Secret delete rule is limited by resourceNames" "0" "$(yq -r 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select(.resources[] == "secrets") | select(has("resourceNames") | not) | .verbs[]' $d/rbac.yaml | grep -v '^---$' | wc -l | tr -d ' ')"
+  no "$n: no permission to create service account tokens" grep -q 'serviceaccounts/token' $d/rbac.yaml
+  no "$n: no ClusterRole rule on Secrets"          sh -c "yq -r 'select(.kind == \"ClusterRole\") | .rules[] | .resources[]' $d/rbac.yaml | grep -qx secrets"
+  eq "$n: ExternalSecrets are sync hooks (credentials exist only during the run)" "0" "$(yq -r 'select(.kind == "ExternalSecret") | .metadata.annotations["argocd.argoproj.io/hook"] // "none"' $d/externalsecrets.yaml | grep -v '^---$' | grep -vx Sync | wc -l | tr -d ' ')"
+done
+for f in $CHK/job.yaml $ISY/job.yaml; do
+  n=$(echo $f | sed 's#.*/preflight/##')
+  yes "$n: the Job deletes its ExternalSecrets on exit (trap)"    grep -q 'trap cleanup EXIT' $f
+  yes "$n: the Job deletes the ExternalSecrets by name"           grep -q 'delete externalsecret' $f
+  no  "$n: the script never reads a Secret"                       grep -Eq 'get secret|get secrets|-o jsonpath=.\{\.data' $f
+  no  "$n: the script never asks for a token"                     grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $f
+  no  "$n: the script never prints a secret variable"             grep -Eq 'echo[^|;]*\$\{?(PGPASSWORD|ELASTIC_PASSWORD|TCTL_IMAGE_SYNC_APIKEY|JWT|TOKEN)' $f
+done
+eq "ClusterSecretStore is limited to the namespaces that need it" "image-sync,preflight,tsb" "$(yq -r '.spec.conditions[0].namespaces | sort | join(",")' $PRE/prereqs/eso-store/clustersecretstore.yaml)"
+eq "the check sees the image lists only in the image-sync namespace, one ConfigMap" "image-sync-images" "$(yq -r 'select(.kind == "Role" and .metadata.namespace == "image-sync") | .rules[0].resourceNames[0]' $CHK/rbac.yaml | grep -v '^---$')"
+no "no Secret is rendered or stored in Git (manifests, values, secrets/)" grep -rq '^kind: Secret$' manifests values secrets
+
+if [ -z "$QUICK" ]; then
+  # The ExternalSecret templates must produce the same Secrets as the chart does from `secrets:`. Fake values only.
+  TT=$(mktemp -d); V1=$(echo "$VERSIONS" | head -1); E1=$(echo $ENVS | awk '{print $1}')
+  if helm pull managementplane --repo "${CHART_REPO:-https://charts.dl.tetrate.io/public/helm/charts/}" --version "$V1" --untar --untardir "$TT" >/dev/null 2>&1; then
+    helm template mp "$TT/managementplane" --namespace tsb -f values/$E1/$V1.yaml \
+      --set secrets.tsb.adminPassword=FakeAdmin-1 --set secrets.postgres.username=fakepg --set secrets.postgres.password=FakePg-1 \
+      --set secrets.elasticsearch.username=fakees --set secrets.elasticsearch.password=FakeEs-1 --no-hooks > "$TT/chart.yaml" 2>"$TT/helm.err"
+    yq -o=json -I=0 'select(.kind == "Secret")' "$TT/chart.yaml" > "$TT/chart-secrets.json"
+    yq -o=json -I=0 '.' secrets/$E1/externalsecrets.yaml > "$TT/es.json"
+    out=$(python3 -I - "$TT/chart-secrets.json" "$TT/es.json" <<'PY'
+import sys, json, re, hashlib, base64
+def docs(p): return [json.loads(l) for l in open(p) if l.strip()]
+chart = {d["metadata"]["name"]: {k: base64.b64decode(v).decode() for k, v in d.get("data", {}).items()} for d in docs(sys.argv[1])}
+ess = {d["metadata"]["name"]: d for d in docs(sys.argv[2])}
+fake = {"admin-credentials": {"password": "FakeAdmin-1"}, "postgres-credentials": {"username": "fakepg", "password": "FakePg-1"}, "elastic-credentials": {"username": "fakees", "password": "FakeEs-1"}}
+def render(t, v):
+    def sub(m):
+        e = m.group(1).strip()
+        if "|" in e:
+            k, f = [x.strip() for x in e.split("|")]
+            assert f == "sha256sum", "template function not covered by this test: " + f
+            return hashlib.sha256(v[k.lstrip(".")].encode()).hexdigest()
+        return v[e.lstrip(".")]
+    return re.sub(r"\{\{(.*?)\}\}", sub, t)
+def norm(t): return [l.strip() for l in t.splitlines() if l.strip()]
+bad = []
+for name, vals in fake.items():
+    if name not in ess or name not in chart: bad.append(name + ": missing"); continue
+    tpl = ess[name]["spec"]["target"]["template"]["data"]
+    got = {k: render(v, vals) for k, v in tpl.items()}
+    want = chart[name]
+    for k in want:
+        if k not in got: bad.append(name + "/" + k + ": the chart makes it, the ExternalSecret does not"); continue
+        if name == "postgres-credentials" and k == "config.yaml":
+            if re.findall(r"(?:username|password): >-\s+(\S+)", got[k]) != re.findall(r"(?:username|password): >-\s+(\S+)", want[k]): bad.append(name + "/" + k + ": differs")
+        elif norm(got[k]) != norm(want[k]): bad.append(name + "/" + k + ": differs")
+    for k in got:
+        if k not in want: bad.append(name + "/" + k + ": the ExternalSecret makes it, the chart does not")
+print("\n".join(bad) if bad else "same")
+PY
+)
+    eq "ExternalSecret templates produce the same Secrets as the chart (fake values)" "same" "$out"
+  else
+    bad "ExternalSecret template test: cannot download the chart"
+  fi
+  rm -rf "$TT"
 fi
 
 echo

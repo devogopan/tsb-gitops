@@ -27,6 +27,12 @@ data:
   CM_REQUIRE_CSR_GATE: "true"             # feature gate ExperimentalCertificateSigningRequestControllers
   ISSUERS: "vault-tsb-certs vault-istio-ca"
 
+  # The Secrets of the Management Plane (ExternalSecrets of the mp-secrets Application). Only their status is checked.
+  MP_NAMESPACE: "tsb"
+  MP_SECRETS: "admin-credentials postgres-credentials elastic-credentials"
+  MP_SECRETS_WAIT: "180"                  # seconds to wait for them (mp-secrets is a sibling Application)
+  IMAGE_SYNC_NAMESPACE: "image-sync"      # where image-sync saves its image lists
+
   # External Secrets Operator
   ESO_NAMESPACE: "external-secrets"
   ESO_DEPLOYMENTS: "external-secrets external-secrets-webhook external-secrets-cert-controller"

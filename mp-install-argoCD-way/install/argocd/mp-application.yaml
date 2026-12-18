@@ -1,0 +1,34 @@
+# The Management Plane. Apply by hand when you are satisfied with the preflight, then sync by hand:
+#   kubectl -n argocd apply -f mp-install-argoCD-way/install/argocd/mp-application.yaml
+#   argocd app sync mp
+# It is NOT part of mp-install-root and has NO automated sync: nothing is installed until you run the sync.
+# Sync waves inside: CRD -5, operator 0, ManagementPlane CR 10. (The Secrets are made earlier by the Application mp-secrets.)
+#
+# THE VERSION: the path. To upgrade, change 1.14.3005 to 1.14.3020 (it must be rendered: ./render.sh, ./test.sh), push, apply this file again
+# if it changed, then sync by hand. No finalizer: deleting this Application must leave the MP running.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mp
+  namespace: argocd
+spec:
+  project: mp-install-prereqs     # needs the right to apply the CRD (cluster-scoped), which the tsb project does not allow
+  source:
+    repoURL: git@github.com:devogopan/tsb-gitops.git
+    targetRevision: main
+    path: mp-install-argoCD-way/install/manifests/in-cluster/1.14.3005
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tsb
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true
+    retry:
+      limit: 3
+      backoff: {duration: 30s, factor: 2, maxDuration: 5m}
+  ignoreDifferences:
+    - group: install.tetrate.io
+      kind: ManagementPlane
+      jsonPointers:
+        - /status

@@ -1,15 +1,16 @@
-# The Job writes its result into ConfigMap preflight-<RUN_ID>, and starts the tctl Jobs (plan and sync) and reads their logs.
+# The Job writes its result and the image lists into ConfigMaps, starts the tctl Jobs (plan and sync), reads their logs,
+# and deletes its own two ExternalSecrets at the end (only those two names). It cannot read any Secret.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: preflight-image-sync
-  namespace: preflight
+  namespace: image-sync
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: preflight-image-sync
-  namespace: preflight
+  namespace: image-sync
 rules:
   - apiGroups: [""]
     resources: ["configmaps"]
@@ -20,12 +21,19 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "pods/log"]
     verbs: ["get", "list"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    resourceNames: ["tetrate-sync-creds", "tetrate-pull"]
+    verbs: ["delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: preflight-image-sync
-  namespace: preflight
+  namespace: image-sync
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: preflight-image-sync}
 subjects:
-  - {kind: ServiceAccount, name: preflight-image-sync, namespace: preflight}
+  - {kind: ServiceAccount, name: preflight-image-sync, namespace: image-sync}

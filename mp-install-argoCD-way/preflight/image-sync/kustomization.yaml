@@ -1,6 +1,6 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: preflight
+namespace: image-sync
 resources:
   - externalsecrets.yaml
   - rbac.yaml

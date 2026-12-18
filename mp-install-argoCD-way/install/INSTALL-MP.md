@@ -3,8 +3,8 @@
 Cluster: `in-cluster` (this is the MP cluster, CP will be on the same cluster)
 
 Install TSB 1.14.3005, upgrade to 1.14.3020 at the end.
-Needs `../SETUP.md` done. The rest is installed by Argo CD from one root Application.
-Only render and test are manual.
+Needs `../SETUP.md` and `../PREFLIGHT.md` done. Render and test are manual, and so is the sync of the MP.
+The preflight (Argo CD, automatic) runs before and does not install the MP.
 
 Everything runs from `tsb-gitops/mp-install-argoCD-way/install/` unless a path says otherwise.
 
@@ -15,7 +15,7 @@ Needs `helm`, `yq` and `python3`.
 
 ```bash
 ./render.sh --all        # manifests/in-cluster/<version>/ and values/
-./test.sh                # 95 checks, needs network for the charts
+./test.sh                # all checks, needs network for the charts
 git diff                 # read it
 ```
 
@@ -29,8 +29,7 @@ What is rendered for each version (`manifests/in-cluster/<version>/`):
 | operator: Deployment, RBAC, ServiceAccount, Service | 0 |
 | `mpcr.yaml` (ManagementPlane CR) | 10 |
 
-The ExternalSecrets for the three Secrets (`secrets/in-cluster/`) are at wave -1, so the Secrets exist before the operator starts.
-There is no Secret in the rendered output.
+There is no Secret in the rendered output. The three Secrets come from ESO (`secrets/in-cluster/`, Application `mp-secrets`).
 
 Settings are in `environments/in-cluster/values.yaml`. `certIssuer` uses the two ClusterIssuers from the preflight:
 
@@ -39,39 +38,31 @@ Settings are in `environments/in-cluster/values.yaml`. `certIssuer` uses the two
 | `tsb-certs` (front envoy) | `vault-tsb-certs` (Y) |
 | Istio intermediate CAs | `vault-istio-ca` (X) |
 
-## 2. Before the first sync
+## 2. Before the sync
 
-- Vault KV has the values (`../SETUP.md` section 5.6): `secret/tsb/admin` (password), `secret/tsb/postgres`, `secret/tsb/elastic`.
-- The addresses in `../PREFLIGHT.md` section 1 are filled in.
-- The Application health patch is applied (`../SETUP.md` section 3).
-
-## 3. Install
-
-One file starts everything, from `tsb-gitops/`:
+The preflight is the gate. Look at it yourself:
 
 ```bash
-kubectl -n argocd apply -f argocd-config/appproject-tsb.yaml
-kubectl -n argocd apply -f mp-install-argoCD-way/preflight/prereqs/appproject.yaml
-kubectl -n argocd apply -f mp-install-argoCD-way/root-application.yaml
+argocd app list                                    # all Healthy, including mp-install-root and mp-install-check
+kubectl -n preflight logs job/mp-install-check -c check | tail -5      # RESULT: pass
+kubectl -n tsb get externalsecret,secret           # admin-credentials, postgres-credentials, elastic-credentials
 ```
 
-`mp-install-root` syncs its child Applications in waves and waits for each wave to be Healthy:
+The Secrets already exist (Application `mp-secrets`). Nothing of the MP is installed yet.
 
-| Wave | Application | What |
-|---|---|---|
-| 0 | `cert-manager`, `external-secrets` | cert-manager, ESO and the Vault store |
-| 1 | `pki` | ClusterIssuers `vault-tsb-certs` and `vault-istio-ca` |
-| 2 | `image-sync` | TSB images to the local registry |
-| 3 | `mp-install-check` | the check of everything above (`../PREFLIGHT.md`) |
-| 4 | `mp` | the Management Plane |
+## 3. Install (manual sync)
 
-A failed check stops the install: `mp` does not start.
-
-Inside `mp`, Argo CD applies the CRD first, then the three Secrets, then the operator, then the ManagementPlane CR.
+From `tsb-gitops/`:
 
 ```bash
-argocd app list
-kubectl -n tsb get externalsecret                  # all three Ready
+kubectl -n argocd apply -f mp-install-argoCD-way/install/argocd/mp-application.yaml
+argocd app get mp                                  # OutOfSync, nothing applied
+argocd app sync mp
+```
+
+`mp` has no automated sync and is not part of `mp-install-root`. Argo CD applies, in this order: the CRD, the operator, then the ManagementPlane CR (after the operator is healthy).
+
+```bash
 kubectl -n tsb get pods -w
 kubectl -n tsb get managementplane managementplane -o yaml | yq '.status'
 ```
@@ -101,8 +92,7 @@ The browser shows a warning until R is trusted. R is `~/pki-R/R.crt`.
 
 | What you see | Look at |
 |---|---|
-| `mp-install-root` stuck at a wave | `argocd app list`: the first Application that is not Healthy. `argocd app get <name>` |
-| `mp` does not start | the check failed: `kubectl -n preflight logs job/mp-install-check -c check` |
+| `mp` stays OutOfSync | it is manual: `argocd app sync mp` |
 | Operator Pending or ImagePullBackOff | the image is missing in the registry: `kubectl -n tsb describe pod`, then the check (image lists) |
 | CR rejected by the webhook | the message names the field. `certIssuer` keys are the usual cause: `kubectl -n tsb describe managementplane` |
 | ExternalSecret not Ready | Vault path or key is wrong: `kubectl -n tsb describe externalsecret <name>` |
@@ -116,17 +106,32 @@ The browser shows a warning until R is trusted. R is `~/pki-R/R.crt`.
 Both versions are rendered already, and the images are in the registry (the check looks them up).
 
 1. Take a Postgres backup (not automated here).
-2. In `argocd/apps/mp.yaml` change the version in the first path:
+2. In `argocd/mp-application.yaml` change the version in the path:
 
    ```yaml
    path: mp-install-argoCD-way/install/manifests/in-cluster/1.14.3020
    ```
 
-3. Run `./test.sh --quick`, commit and push. `mp` syncs by itself (the root applies the change, `mp` has automated sync).
+3. Run `./test.sh --quick`, commit and push. Then apply the file and sync by hand (from `tsb-gitops/`):
 
    ```bash
+   kubectl -n argocd apply -f mp-install-argoCD-way/install/argocd/mp-application.yaml
    argocd app diff mp                               # only the operator image and the chart label change
+   argocd app sync mp
    kubectl -n tsb get pods -w
    ```
 
 The CRD and the CR settings are the same in both versions. Rollback is the same change in the other direction.
+
+## 7. Remove the MP
+
+Only if you want to start again. Nothing here is rehearsed on the lab.
+
+```bash
+kubectl -n tsb delete managementplane managementplane      # the operator removes the components. Wait for the pods to go
+argocd app delete mp                                       # no cascade: the operator and its RBAC stay, remove them next
+kubectl -n tsb delete deploy,svc,sa --all
+kubectl delete crd managementplanes.install.tetrate.io
+```
+
+Then the preflight can be reset (`../PREFLIGHT.md`, section 4). The namespace `tsb` and the three Secrets belong to `mp-secrets`.

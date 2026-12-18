@@ -1,6 +1,10 @@
-# The check Job creates and deletes small test objects in "preflight" (Pods, Issuer, Certificate), reads cluster objects,
-# writes the evidence ConfigMap, and asks for a short-lived token of the cert-manager and ESO service accounts (only those two)
-# to test the Vault login the way they do it. ClusterRole and ClusterRoleBinding must be allowed by the AppProject.
+# What the check Job may do. It cannot read any Secret, cannot get a Vault token and cannot mint a service account token.
+#   preflight   : create and delete test objects (Pods, Issuer, Certificate), read the public certificate of a CertificateRequest,
+#                 write its result ConfigMap, delete its own two ExternalSecrets and its test Secrets (by name only)
+#   tsb         : read the status of the three ExternalSecrets of the MP
+#   image-sync  : read one ConfigMap, the image lists
+#   cluster     : read nodes, Deployments, CRDs, the ClusterSecretStore and the ClusterIssuers
+# ClusterRole and ClusterRoleBinding must be allowed by the AppProject.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -14,17 +18,29 @@ metadata:
   namespace: preflight
 rules:
   - apiGroups: [""]
-    resources: ["pods", "events", "secrets"]
+    resources: ["pods"]
     verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "create", "update", "patch"]
+  # the Secrets cert-manager creates for the two test Certificates: delete only, by name
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["check-cert-tls", "check-pki-tls"]
+    verbs: ["delete"]
   - apiGroups: ["cert-manager.io"]
-    resources: ["issuers", "certificates"]
+    resources: ["issuers", "certificates", "certificaterequests"]
     verbs: ["get", "list", "create", "delete"]
   - apiGroups: ["external-secrets.io"]
     resources: ["externalsecrets"]
     verbs: ["get", "list"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    resourceNames: ["check-pg-creds", "check-es-creds"]
+    verbs: ["delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -32,6 +48,45 @@ metadata:
   name: preflight-check
   namespace: preflight
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: preflight-check}
+subjects:
+  - {kind: ServiceAccount, name: preflight-check, namespace: preflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preflight-check-mp-secrets-status
+  namespace: tsb
+rules:
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preflight-check-mp-secrets-status
+  namespace: tsb
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: preflight-check-mp-secrets-status}
+subjects:
+  - {kind: ServiceAccount, name: preflight-check, namespace: preflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preflight-check-image-lists
+  namespace: image-sync
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["image-sync-images"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preflight-check-image-lists
+  namespace: image-sync
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: preflight-check-image-lists}
 subjects:
   - {kind: ServiceAccount, name: preflight-check, namespace: preflight}
 ---
@@ -55,10 +110,6 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["clusterissuers"]
     verbs: ["get", "list"]
-  - apiGroups: [""]
-    resources: ["serviceaccounts/token"]
-    resourceNames: ["cert-manager", "external-secrets"]
-    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
