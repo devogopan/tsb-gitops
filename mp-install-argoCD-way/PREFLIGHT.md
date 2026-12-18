@@ -17,13 +17,12 @@ Replace `REPLACE_VAULT_IP` with it in:
 
 - `preflight/prereqs/eso-store/clustersecretstore.yaml`
 - `preflight/prereqs/pki/clusterissuers.yaml` (two places)
-- `preflight/clusters/in-cluster/config.yaml` (`VAULT_ADDR`)
-- `preflight/verify/config.yaml` (`VAULT_ADDR`)
+- `preflight/check/config.yaml` (`VAULT_ADDR`)
 
 Registry address (`SETUP.md` section 4) goes in:
 
 - `preflight/image-sync/config.yaml` (`TARGET_REGISTRY`)
-- `preflight/clusters/in-cluster/config.yaml` (`REGISTRY_URL`)
+- `preflight/check/config.yaml` (`REGISTRY_URL`)
 
 ## 2. Apply
 
@@ -40,9 +39,8 @@ Argo CD syncs them in waves and waits for each wave to be Healthy:
 | 0 | `cert-manager` | cert-manager (remove the file if the customer has its own) |
 | 0 | `external-secrets` | ESO and the Vault `vault-backend` store |
 | 1 | `pki` | ClusterIssuers `vault-tsb-certs` (Y) and `vault-istio-ca` (X) |
-| 2 | `image-sync` | TSB images to the local registry (1.14.3005 and 1.14.3020). Copies a version only if some of its images are missing |
-| 3 | `mp-install-verify` | independent live checks of everything above |
-| 3 | `mp-install-preflight-in-cluster` | the six preflight checks |
+| 2 | `image-sync` | TSB images to the local registry (1.14.3005 and 1.14.3020). Copies a version only if some of its images are missing, and saves the image lists |
+| 3 | `mp-install-check` | the single check of everything above |
 
 Watch it:
 
@@ -58,27 +56,23 @@ If a wave fails, the next ones do not start. Fix it and sync `prereqs-root` agai
 argocd app sync prereqs-root
 ```
 
-## 3. Images list
+## 3. The check
 
-After image-sync, put all the image names from the catalog in `IMAGES` in
-`preflight/clusters/in-cluster/config.yaml` and `IMAGE_NAMES` in `preflight/verify/config.yaml`:
+One Job, `mp-install-check`, in namespace `preflight`. It does two things:
 
-```bash
-kubectl -n preflight logs -f job/image-sync
-curl -s http://localhost:5000/v2/_catalog | jq
-```
+- Rules: cert-manager version and feature gate, ESO version, Postgres and ES versions, Postgres CREATE privilege, Vault state.
+- Live tests: the node pulls an image, Vault login for cert-manager and ESO, a signed certificate, X with `pathlen:1`,
+  a test certificate from cert-manager and from both ClusterIssuers, the ESO secrets arrive, a write to Postgres and to ES.
 
-## 4. Run the checks again
-
-Change `RUN_ID` in `preflight/clusters/in-cluster/config.yaml` (preflight) or `preflight/verify/config.yaml` (verify), commit and push.
+Every image that image-sync listed (all versions) is looked up in the registry, so nobody needs to type an image list.
 
 ```bash
-kubectl -n preflight logs job/mp-install-preflight
-kubectl -n preflight get cm preflight-<RUN_ID> -o yaml | grep mp-install-preflight
-kubectl -n preflight-verify logs job/mp-install-verify -c verify
+kubectl -n preflight logs job/mp-install-check -c check
+kubectl -n preflight get cm preflight-<RUN_ID> -o yaml | grep mp-install-check
 ```
 
-The verify Job does not read the preflight result. It pulls images on the node, logs in to Vault as cert-manager and ESO,
-signs a certificate, issues test certificates through both ClusterIssuers, reads the ESO secrets, and writes to Postgres and ES.
+A FAIL fails the Job and the sync. A WARN does not.
+
+To run again, change `RUN_ID` in `preflight/check/config.yaml`, commit and push.
 
 All checks must be PASS before the MP install.

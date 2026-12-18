@@ -2,12 +2,12 @@
 
 Cluster: `in-cluster` (this is the MP cluster).
 
-Preflight (`preflight/`): one Job, six checks, read-only:
-images in the local registry, Vault reachable, external cert-manager, External Secrets Operator, Postgres, Elasticsearch.
+Preflight (`preflight/check/`): one Job that checks the rules (versions, settings) and tests every item live:
+images in the local registry, Vault (logins, signing), cert-manager, the PKI issuers, External Secrets Operator, Postgres, Elasticsearch.
 
 ## Files
 - `SETUP.md`: manual setup (kind, Postgres, ES, Argo CD, registry, Vault).
-- `PREFLIGHT.md`: cert-manager, ESO, PKI issuers, image-sync, the checks and the independent verify, installed by Argo CD in waves from one root Application (`preflight/prereqs/`).
+- `PREFLIGHT.md`: cert-manager, ESO, PKI issuers, image-sync, the check, installed by Argo CD in waves from one root Application (`preflight/prereqs/`).
 - `PLAN.md`: the plan.
 
 The preflight Job fails (and the Argo CD sync with it) on any FAIL. A WARN does not fail it.

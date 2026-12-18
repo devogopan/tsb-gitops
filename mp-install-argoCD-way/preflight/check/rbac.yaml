@@ -1,0 +1,69 @@
+# The check Job creates and deletes small test objects in "preflight" (Pods, Issuer, Certificate), reads cluster objects,
+# writes the evidence ConfigMap, and asks for a short-lived token of the cert-manager and ESO service accounts (only those two)
+# to test the Vault login the way they do it. ClusterRole and ClusterRoleBinding must be allowed by the AppProject.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: preflight-check
+  namespace: preflight
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preflight-check
+  namespace: preflight
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "events", "secrets"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update", "patch"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["issuers", "certificates"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preflight-check
+  namespace: preflight
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: preflight-check}
+subjects:
+  - {kind: ServiceAccount, name: preflight-check, namespace: preflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: preflight-check
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["get", "list"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["clustersecretstores"]
+    verbs: ["get", "list"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["clusterissuers"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["cert-manager", "external-secrets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: preflight-check
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: preflight-check}
+subjects:
+  - {kind: ServiceAccount, name: preflight-check, namespace: preflight}

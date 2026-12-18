@@ -1,9 +1,8 @@
-# Wave 3. Independent verification of everything above (see preflight/verify/job.yaml).
-# It does not read the preflight Job or its ConfigMap. Every item is tested live.
+# Wave 3. The single preflight check: rules (versions, settings) and live tests of everything above (see preflight/check/job.yaml).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: mp-install-verify
+  name: mp-install-check
   namespace: argocd
   annotations:
     argocd.argoproj.io/sync-wave: "3"
@@ -12,10 +11,10 @@ spec:
   source:
     repoURL: git@github.com:devogopan/tsb-gitops.git
     targetRevision: main
-    path: mp-install-argoCD-way/preflight/verify
+    path: mp-install-argoCD-way/preflight/check
   destination:
     server: https://kubernetes.default.svc
-    namespace: preflight-verify
+    namespace: preflight
   syncPolicy:
     automated:
       prune: false

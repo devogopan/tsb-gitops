@@ -35,9 +35,8 @@ Note: Y for `tsb-certs` is a separate Vault mount (`pki_tsb_certs`), and X for t
 ```
 README.md                  short, how to run
 PLAN.md                    this file
-preflight/                 6 checks, one Job (before the MP)
-preflight/prereqs/         root Application + child Applications in sync waves: cert-manager, ESO + store (0), PKI ClusterIssuers (1), image-sync (2), verify and preflight (3)
-preflight/verify/          independent Job that tests every preflight item live (does not read the preflight result)
+preflight/                 the single check Job (preflight/check/) and image-sync (preflight/image-sync/)
+preflight/prereqs/         root Application + child Applications in sync waves: cert-manager, ESO + store (0), PKI ClusterIssuers (1), image-sync (2), the check (3)
 preflight-cp/              Job that creates the cluster key before the CP install (see Phase 5)
 environments/<env>/        values-mp.yaml, values-cp.yaml, active.yaml   (no secrets)
 versions.yaml              only 1.14.3005 now
@@ -57,7 +56,7 @@ The scripts `render.sh`, `test.sh` and `apply-customization.sh` are copied from 
 1. kind cluster, MetalLB, local registry, images synced (image-sync).
 2. cert-manager v1.21.3, feature gate `ExperimentalCertificateSigningRequestControllers=true`. Installed by an Argo CD Application from the preflight (`preflight/prereqs/`), like image-sync. If the customer brings their own certified cert-manager, we skip this Application. The ClusterIssuers `vault-tsb-certs` (Y) and `vault-istio-ca` (X) are installed from `preflight/prereqs/pki/` in the next wave. They log in to Vault with the cert-manager ServiceAccount (Kubernetes auth), so no token Secret exists.
 
-   Sequencing: one root Application (`prereqs-root`) holds all the child Applications. Sync waves: 0 cert-manager and ESO, 1 PKI issuers, 2 image-sync, 3 verify and preflight. Argo CD waits for each wave to be Healthy. This needs the Application health check in `argocd-cm` (`SETUP.md`, section 3).
+   Sequencing: one root Application (`prereqs-root`) holds all the child Applications. Sync waves: 0 cert-manager and ESO, 1 PKI issuers, 2 image-sync, 3 the check. Argo CD waits for each wave to be Healthy. This needs the Application health check in `argocd-cm` (`SETUP.md`, section 3).
 3. Postgres and Elasticsearch (`pg-install.yaml`, `es-install.yaml`). Installed by hand, because at the customer they are outside our control anyway. We only check connectivity, with the preflight.
 4. Vault in docker on the `kind` network. Same reason: outside, by hand. Root R created with openssl. X created in Vault and signed by R. Mount and role for Y (`tsb-server` role). Policies. Only connectivity is checked by preflight.
 5. External Secrets Operator (ESO) 2.15.0, also installed by an Argo CD Application from the preflight, together with the `ClusterSecretStore` that points to Vault. The Vault side (KV values, Kubernetes auth, policies) is manual, in `SETUP.md`.
@@ -85,7 +84,7 @@ ESO becomes a prerequisite, installed like cert-manager (by hand first, then an 
 Customer note: ESO's Vault provider and cert-manager's Vault issuer use the native Vault API, which the customer cannot use through their wrapper (risk 1). The lab proves the pattern; production replaces the ESO part with a Job calling the wrapper, to be agreed with Charan.
 
 ### Phase 1. Preflight
-Images, Vault reachable, cert-manager, External Secrets Operator, Postgres, Elasticsearch (six checks in one Job). The ESO check confirms the Deployments are ready, the CRDs are present, the version, and (if `ESO_STORE` is set in the config) that the `ClusterSecretStore` is Ready, which means ESO can log in to Vault. Run on the lab and fix what fails. Later we may add: values-file check, Vault PKI role test (sign a throwaway cert).
+One Job (`preflight/check/`) with rules (versions, settings) and live tests: images (every image image-sync listed, plus a real pull by the node), Vault (logins, signing, X), cert-manager (test Certificate), PKI issuers, External Secrets Operator, Postgres, Elasticsearch (write tests). The ESO check confirms the Deployments are ready, the CRDs are present, the version, and (if `ESO_STORE` is set in the config) that the `ClusterSecretStore` is Ready, which means ESO can log in to Vault. Run on the lab and fix what fails. Later we may add: values-file check, Vault PKI role test (sign a throwaway cert).
 
 ### Phase 2. Render
 1. `environments/in-cluster/values-mp.yaml` and `values-cp.yaml` with: `certIssuer` (tsbCerts, clusterIntermediateCAs, defaultIssuer/selfSigned), `internalCertProvider` EXTERNAL for MP and AUTO for CP, DB and ES addresses, registry. No `secrets:` block.
@@ -131,5 +130,5 @@ Prerequisites list (Vault, wrapper, ESO, cert-manager), limitations, what is man
 5. **Vault dev mode** keeps data in memory. If the container restarts, X is lost and Phase 0 step 4 is repeated. Fine for demo, to be written clearly.
 6. **Vault access.** The Kubernetes auth (cert-manager and ESO) is planned in Phase 0b instead of tokens. If it does not work on the docker Vault, fall back to a test token for the lab only.
 7. **Lab size.** Single node, so MP + CP + cert-manager must fit. Preflight does not check capacity now (we dropped that check).
-8. **Image names.** `IMAGES` list in the preflight config has only one image now. I will complete it from the rendered manifests after Phase 2.
+8. **Image names.** The check takes the image lists from image-sync (`image-sync-images` ConfigMap). Only `IMAGE_NAMES` (what the node really pulls) is typed in `preflight/check/config.yaml`.
 9. **Sync order.** Manual sync for install Applications (as in upgrade). The preflight stays automated. Please confirm.

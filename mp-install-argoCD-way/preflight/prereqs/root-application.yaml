@@ -1,7 +1,7 @@
 # The one file to apply for all prerequisites. Apply by hand once (after appproject.yaml):
 #   kubectl -n argocd apply -f mp-install-argoCD-way/preflight/prereqs/root-application.yaml
 # It holds the child Applications in apps/. Argo CD syncs them in sync-wave order and waits for each wave to be Healthy:
-#   0 cert-manager, external-secrets   1 pki (ClusterIssuers)   2 image-sync   3 verify, preflight
+#   0 cert-manager, external-secrets   1 pki (ClusterIssuers)   2 image-sync   3 check
 # Needs the Application health check in argocd-cm (SETUP.md section 3), otherwise the waves do not wait.
 # No cascade finalizer on purpose: deleting this Application must not delete cert-manager and ESO.
 apiVersion: argoproj.io/v1alpha1

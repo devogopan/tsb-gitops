@@ -1,0 +1,44 @@
+# Settings of the single preflight check. Change RUN_ID, commit, push: the Job runs again.
+# No credentials here. Postgres and ES logins come from Vault KV through ESO (externalsecrets.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: check-config
+  namespace: preflight
+data:
+  RUN_ID: "run-001"
+  TSB_VERSIONS: "1.14.3005 1.14.3020"      # install version and upgrade version
+
+  # Images. The list of images comes from image-sync (ConfigMap image-sync-images): all of them are looked up in the registry.
+  # REGISTRY_URL: address as the PODS see it. PULL_REGISTRY: address as the NODE sees it (the kubelet really pulls IMAGE_NAMES).
+  REGISTRY_URL: "http://172.18.0.3:5000"
+  PULL_REGISTRY: "localhost:5000"
+  IMAGE_NAMES: "tsboperator-server"       # pulled by the node as a real test. Also used if image-sync left no list.
+
+  # Vault (docker, outside the cluster), as the pods see it.
+  VAULT_ADDR: "http://172.18.0.4:8200"
+  SIGN_CN: "verify.tetrate.io"            # must be allowed by the role pki_tsb_certs/roles/tsb-server
+
+  # cert-manager
+  CM_NAMESPACE: "cert-manager"
+  CM_DEPLOYMENTS: "cert-manager cert-manager-webhook cert-manager-cainjector"
+  CM_EXPECT_VERSION: "v1.21"              # prefix match. "" = only report the version
+  CM_REQUIRE_CSR_GATE: "true"             # feature gate ExperimentalCertificateSigningRequestControllers
+  ISSUERS: "vault-tsb-certs vault-istio-ca"
+
+  # External Secrets Operator
+  ESO_NAMESPACE: "external-secrets"
+  ESO_DEPLOYMENTS: "external-secrets external-secrets-webhook external-secrets-cert-controller"
+  ESO_STORE: "vault-backend"
+
+  # Postgres (external). PGSSLMODE is read by psql itself.
+  PG_HOST: "postgres.datastores.svc.cluster.local"
+  PG_PORT: "5432"
+  PG_DB: "tsb"
+  PGSSLMODE: "disable"
+  PG_MIN_MAJOR: "12"
+
+  # Elasticsearch (external)
+  ES_URL: "http://elasticsearch.datastores.svc.cluster.local:9200"
+  ES_MIN_MAJOR: "7"
+  ES_ALLOW_YELLOW: "true"                 # single-node labs are often yellow

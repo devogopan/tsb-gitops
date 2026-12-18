@@ -2,7 +2,8 @@
 # For each version:
 #   1. a "plan" Job runs "tctl install image-sync --just-print": it only prints the image list of that version
 #   2. every image is looked up in the registry (HEAD of the manifest)
-#   3. all present: the version is skipped. Some missing (or the list cannot be read): a "sync" Job runs the real copy
+#   3. the list of every version is saved in ConfigMap image-sync-images (the preflight check uses it)
+#   4. all present: the version is skipped. Some missing (or the list cannot be read): a "sync" Job runs the real copy
 # The tctl Jobs are started from the template in tctl-job.tmpl (ConfigMap image-sync-tctl-template).
 # The Job fails if a tctl Job fails.
 apiVersion: batch/v1
@@ -62,6 +63,7 @@ spec:
               kubectl -n "$NS" delete job -l app=image-sync-run --ignore-not-found >/dev/null 2>&1
               RESULT=""
               FAILED=0
+              LISTS=""
 
               for V in "$INSTALL_VERSION" "$UPGRADE_VERSION"; do
                 K="$(echo "$V" | tr . -)"
@@ -76,6 +78,10 @@ spec:
 
                 grep -E '^[A-Za-z0-9._:-]+(/[A-Za-z0-9._-]+)+:[A-Za-z0-9._-]+$' "/tmp/plan-$K.txt" | sort -u > "/tmp/images-$K.txt"
                 TOTAL="$(wc -l < "/tmp/images-$K.txt" | tr -d ' ')"
+                if [ "$TOTAL" -gt 0 ]; then
+                  sed 's|^[^/]*/||' "/tmp/images-$K.txt" > "/tmp/list-$K.txt"     # name:tag without the Tetrate host
+                  LISTS="$LISTS --from-file=$V=/tmp/list-$K.txt"
+                fi
                 MISSING=0
                 while IFS= read -r IMG; do
                   P="${IMG#*/}"; NAME="${P%:*}"; TAG="${P##*:}"
@@ -101,6 +107,12 @@ spec:
               done
 
               kubectl -n "$NS" delete job -l app=image-sync-run --ignore-not-found >/dev/null 2>&1
+
+              # the image lists, for the preflight check (it looks up every image of every version in the registry)
+              if [ -n "$LISTS" ]; then
+                # shellcheck disable=SC2086
+                kubectl -n "$NS" create configmap image-sync-images $LISTS --dry-run=client -o yaml | kubectl -n "$NS" apply -f - >/dev/null
+              fi
 
               CM="preflight-${RUN_ID}"
               NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
