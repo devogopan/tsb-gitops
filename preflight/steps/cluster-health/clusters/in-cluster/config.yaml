@@ -30,4 +30,4 @@ data:
   ELASTIC_URL: ""
   POSTGRES_SERVICE: "tsb-postgres"
   MP_FRONT_SERVICE: "envoy"
-  REGISTRY_URLS: "http://172.18.0.2:5000"
+  REGISTRY_URLS: "http://172.18.0.3:5000"

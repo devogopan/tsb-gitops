@@ -26,7 +26,7 @@ spec:
             - install
             - image-sync
             - --accept-eula
-            - --registry=172.18.0.7:5000/tetrate
+            - --registry=172.18.0.3:5000/tetrate
             - --insecure-registry
             - --skip-demo-images
           envFrom:
