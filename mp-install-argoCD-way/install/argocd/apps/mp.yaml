@@ -1,0 +1,45 @@
+# Wave 4. The Management Plane. Part of mp-install-root (root-application.yaml). It starts after the check (wave 3) is Healthy,
+# so a failed check stops the install.
+#
+# Two sources in one Application, synced in the order of their sync-wave annotations:
+#   -5  the ManagementPlane CRD            (install/manifests, rendered)
+#   -1  the ExternalSecrets for the Secrets (install/secrets, read from Vault)
+#    0  the operator                        (install/manifests)
+#   10  the ManagementPlane CR              (install/manifests)
+#
+# THE VERSION: the path of the first source. To upgrade, change 1.14.3005 to 1.14.3020 here (it must be rendered: ./render.sh, ./test.sh) and push.
+# Automated sync, no prune, no self-heal. No finalizer: deleting this Application must leave the MP running.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mp
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "4"
+spec:
+  project: mp-install-prereqs     # needs the right to apply the CRD (cluster-scoped), which the tsb project does not allow
+  sources:
+    - repoURL: git@github.com:devogopan/tsb-gitops.git
+      targetRevision: main
+      path: mp-install-argoCD-way/install/manifests/in-cluster/1.14.3005
+    - repoURL: git@github.com:devogopan/tsb-gitops.git
+      targetRevision: main
+      path: mp-install-argoCD-way/install/secrets/in-cluster
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tsb
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true
+    retry:
+      limit: 3
+      backoff: {duration: 30s, factor: 2, maxDuration: 5m}
+  ignoreDifferences:
+    - group: install.tetrate.io
+      kind: ManagementPlane
+      jsonPointers:
+        - /status

@@ -1,0 +1,31 @@
+# The one file to apply for everything after SETUP.md (and after ./render.sh and ./test.sh were run and pushed).
+# Apply by hand once (after preflight/prereqs/appproject.yaml and argocd-config/appproject-tsb.yaml):
+#   kubectl -n argocd apply -f mp-install-argoCD-way/root-application.yaml
+# It holds the child Applications of two folders. Argo CD syncs them in sync-wave order and waits for each wave to be Healthy:
+#   0 cert-manager, external-secrets   1 pki (ClusterIssuers)   2 image-sync   3 check   4 mp (the Management Plane)
+# A failed wave stops the next ones: a failed check stops the MP install.
+# Needs the Application health check in argocd-cm (SETUP.md section 3), otherwise the waves do not wait.
+# No cascade finalizer on purpose: deleting this Application must not delete cert-manager, ESO and the MP.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mp-install-root
+  namespace: argocd
+spec:
+  project: mp-install-prereqs
+  sources:
+    - repoURL: git@github.com:devogopan/tsb-gitops.git
+      targetRevision: main
+      path: mp-install-argoCD-way/preflight/prereqs/apps
+    - repoURL: git@github.com:devogopan/tsb-gitops.git
+      targetRevision: main
+      path: mp-install-argoCD-way/install/argocd/apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - ServerSideApply=true
