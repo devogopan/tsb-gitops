@@ -7,12 +7,12 @@
 #
 # Exit 0 = all checks passed. Run it before every push. A failed check names what is wrong.
 #
-#   1 inputs      versions.yaml, customization files, the environment's values and active file, the ApplicationSet, the ExternalSecrets
+#   1 inputs      versions.yaml, customization files, the environment's values, the mp Application, the root Application, the ExternalSecrets
 #   1b runner     apply-customization.sh on small samples
 #   2 freshness   a fresh render equals what is committed (catches "changed values, forgot to render")   [full only]
 #   3 structure   per environment and version: the 6 objects, no Secret, operator image, CR settings, certIssuer, sync-wave
-#   4 versions    both versions render, the CRDs exist, install and upgrade CRs are the same except the labels
-#   5 selector    active.yaml points to a rendered version and the ApplicationSet path exists
+#   4 versions    both versions render, install and upgrade CRs are the same except the labels
+#   5 selector    the mp Application points to a rendered version and its second path exists
 #   6 guards      the safety stops work: a Secret in values, a stale render, a bad customization file   [full only]
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -31,7 +31,9 @@ no()      { if "${@:2}" >/dev/null 2>&1; then bad "$1"; else ok "$1"; fi; }
 
 VERSIONS=$(yq -r '.versions[]' versions.yaml)
 ENVS=$(for f in environments/*/values.yaml; do basename "$(dirname "$f")"; done)
-EXPECTED_FILES="clusterrole.yaml clusterrolebinding.yaml deployment.yaml mpcr.yaml service.yaml serviceaccount.yaml"
+EXPECTED_FILES="clusterrole.yaml clusterrolebinding.yaml crd.yaml deployment.yaml mpcr.yaml service.yaml serviceaccount.yaml"
+MPAPP=argocd/apps/mp.yaml
+ROOT=../root-application.yaml
 PKI=../preflight/prereqs/pki/clusterissuers.yaml
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -60,18 +62,19 @@ for e in $ENVS; do
   for n in vault-tsb-certs vault-istio-ca; do
     yes "$e: ClusterIssuer $n is defined in $PKI" test "$(yq -r "select(.kind == \"ClusterIssuer\" and .metadata.name == \"$n\") | .metadata.name" $PKI)" = "$n"
   done
-  if [ -f $d/active.yaml ]; then
-    av=$(yq -r '.version' $d/active.yaml)
-    eq  "$e: active.yaml version is a string"      '!!str' "$(yq '.version | tag' $d/active.yaml)"
-    echo "$VERSIONS" | grep -x "$av" >/dev/null && ok "$e: active version $av is in versions.yaml" || bad "$e: active version $av is not in versions.yaml"
-    yes "$e: active.yaml has appName and server"   test -n "$(yq -r '.appName // ""' $d/active.yaml)$(yq -r '.server // ""' $d/active.yaml)"
-  fi
 done
-yes "ApplicationSet parses"                        yq '.' argocd/applicationset.yaml
-eq  "ApplicationSet reads environments/*/active.yaml" "mp-install-argoCD-way/install/environments/*/active.yaml" "$(yq -r '.spec.generators[0].git.files[0].path' argocd/applicationset.yaml)"
-eq  "ApplicationSet has no automated sync"       "null" "$(yq '.spec.template.spec.syncPolicy.automated' argocd/applicationset.yaml)"
-eq  "ApplicationSet keeps resources on deletion" "true" "$(yq '.spec.syncPolicy.preserveResourcesOnDeletion' argocd/applicationset.yaml)"
+yes "mp Application parses"                        yq '.' $MPAPP
+eq  "mp Application is in sync-wave 4 (after the check, wave 3)" "4" "$(yq -r '.metadata.annotations["argocd.argoproj.io/sync-wave"]' $MPAPP)"
+eq  "mp Application syncs automatically, no prune" "false" "$(yq '.spec.syncPolicy.automated.prune' $MPAPP)"
+eq  "mp Application has no finalizer (deleting it must leave the MP running)" "null" "$(yq '.metadata.finalizers' $MPAPP)"
+yes "root Application parses"                      yq '.' $ROOT
+eq  "root Application reads the preflight and the install apps" "mp-install-argoCD-way/preflight/prereqs/apps,mp-install-argoCD-way/install/argocd/apps" "$(yq -r '[.spec.sources[].path] | join(",")' $ROOT)"
+eq  "root Application has no finalizer"            "null" "$(yq '.metadata.finalizers' $ROOT)"
+for f in $(ls ../preflight/prereqs/apps/*.yaml argocd/apps/*.yaml); do
+  yes "$f has a sync-wave"                         test -n "$(yq -r '.metadata.annotations["argocd.argoproj.io/sync-wave"] // ""' $f)"
+done
 eq  "ExternalSecrets create admin, postgres and elastic credentials" "admin-credentials,postgres-credentials,elastic-credentials" "$(yq -r '[.metadata.name] | join(",")' secrets/in-cluster/externalsecrets.yaml | paste -sd, -)"
+eq  "ExternalSecrets run before the operator (sync-wave -1)" "-1" "$(yq -r '.metadata.annotations["argocd.argoproj.io/sync-wave"]' secrets/in-cluster/externalsecrets.yaml | grep -v '^---' | sort -u)"
 eq  "ExternalSecrets are in namespace tsb"       "tsb" "$(yq -r '.metadata.namespace' secrets/in-cluster/externalsecrets.yaml | grep -v '^---' | sort -u)"
 no  "no Secret kind in secrets/ (only ExternalSecrets, no values in Git)" grep -rq '^kind: Secret$' secrets
 
@@ -116,6 +119,8 @@ for e in $ENVS; do
     eq  "$w: CR spec.hub"                          "$reg" "$(yq -r '.spec.hub' $m/mpcr.yaml)"
     eq  "$w: CR namespace is tsb"                  "tsb" "$(yq -r '.metadata.namespace' $m/mpcr.yaml)"
     eq  "$w: operator Deployment namespace is tsb" "tsb" "$(yq -r '.metadata.namespace' $m/deployment.yaml)"
+    eq  "$w: CRD has sync-wave -5 (before everything)" "-5" "$(yq -r '.metadata.annotations["argocd.argoproj.io/sync-wave"]' $m/crd.yaml)"
+    eq  "$w: CRD is the ManagementPlane CRD"       "managementplanes.install.tetrate.io" "$(yq -r '.metadata.name' $m/crd.yaml)"
     eq  "$w: CR has sync-wave 10 (after the operator)" "10" "$(yq -r '.metadata.annotations["argocd.argoproj.io/sync-wave"]' $m/mpcr.yaml)"
     eq  "$w: operator Deployment has no sync-wave (wave 0)" "null" "$(yq '.metadata.annotations["argocd.argoproj.io/sync-wave"]' $m/deployment.yaml)"
     eq  "$w: cert-manager is external"             "EXTERNAL" "$(yq -r '.spec.components.internalCertProvider.certManager.managed' $m/mpcr.yaml)"
@@ -136,23 +141,21 @@ for e in $ENVS; do
   eq "$e: every version has its own operator image" "$(echo "$VERSIONS" | wc -l | tr -d ' ')" "$imgs"
   first=$(echo "$VERSIONS" | head -1)
   for v in $(echo "$VERSIONS" | tail -n +2); do
+    eq "$e: CRD of $first and $v is the same" "$(yq '... comments = ""' manifests/$e/$first/crd.yaml)" "$(yq '... comments = ""' manifests/$e/$v/crd.yaml)"
     eq "$e: CR spec of $first and $v are the same (the upgrade changes the operator, not the settings)" \
       "$(yq '... comments = "" | .spec | sort_keys(..)' manifests/$e/$first/mpcr.yaml)" "$(yq '... comments = "" | .spec | sort_keys(..)' manifests/$e/$v/mpcr.yaml)"
   done
 done
-for v in $VERSIONS; do yes "crds/$v exists" test -n "$(ls crds/$v 2>/dev/null)"; done
 
 # ---------------------------------------------------------------------------------------------------------------------
 section "5 selector"
-for e in $ENVS; do
-  [ -f environments/$e/active.yaml ] || { ok "$e: no active.yaml, rendered only (never deployed)"; continue; }
-  av=$(yq -r '.version' environments/$e/active.yaml)
-  yes "$e: manifests for the active version $av exist"        test -d manifests/$e/$av
-  yes "$e: values for the active version $av exist"           test -f values/$e/$av.yaml
-  tmpl=$(yq -r '.spec.template.spec.source.path' argocd/applicationset.yaml)
-  p=$(echo "$tmpl" | sed "s#{{ .path.basename }}#$e#; s#{{ .version }}#$av#; s#^mp-install-argoCD-way/install/##")
-  yes "$e: the ApplicationSet path ($p) exists"               test -d "$p"
-done
+mpath=$(yq -r '.spec.sources[0].path' $MPAPP)
+mver=${mpath##*/}; menv=$(basename "$(dirname "$mpath")")
+echo "$VERSIONS" | grep -x "$mver" >/dev/null && ok "mp Application version $mver is in versions.yaml" || bad "mp Application version $mver is not in versions.yaml"
+yes "manifests for $menv $mver exist (path of the mp Application)"   test -d "manifests/$menv/$mver"
+yes "values for $menv $mver exist"                                    test -f "values/$menv/$mver.yaml"
+eq  "mp Application second source is the secrets of $menv"            "mp-install-argoCD-way/install/secrets/$menv" "$(yq -r '.spec.sources[1].path' $MPAPP)"
+yes "secrets/$menv exists"                                            test -d "secrets/$menv"
 
 # ---------------------------------------------------------------------------------------------------------------------
 if [ -z "$QUICK" ]; then

@@ -1,4 +1,4 @@
-# Wave 0. cert-manager from the Jetstack chart. Part of prereqs-root (prereqs/root-application.yaml).
+# Wave 0. cert-manager from the Jetstack chart. Part of mp-install-root (root-application.yaml).
 # Remove this file if the customer brings its own cert-manager.
 # releaseName cert-manager, so the ServiceAccount is "cert-manager" (the Vault role is bound to it).
 apiVersion: argoproj.io/v1alpha1

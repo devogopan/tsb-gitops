@@ -38,13 +38,14 @@ preflight/                 the single check Job (check/), image-sync (image-sync
 preflight-cp/              Job that creates the cluster key before the CP install (see Phase 5)
 install/                   everything for the MP install
   INSTALL-MP.md            the steps
-  environments/<env>/      values.yaml, active.yaml   (no secrets)
+  environments/<env>/      values.yaml   (no secrets)
   versions.yaml            1.14.3005 and 1.14.3020
   render.sh, test.sh       flatten and check (copied from mp-upgrade-argoCD-way and trimmed), apply-customization.sh
   manifests/<env>/<ver>/   rendered operator and ManagementPlane CR, committed
-  crds/<ver>/              ManagementPlane CRD from the chart, applied by hand once (server-side). Operator installs the component CRDs after that
+  (manifests/ also holds crd.yaml: the ManagementPlane CRD from the chart, wave -5. The operator installs the component CRDs itself)
   secrets/<env>/           ExternalSecrets (admin, postgres, elastic), no values
-  argocd/                  Application / ApplicationSet files
+  argocd/apps/             mp.yaml: the Application of the Management Plane (wave 4). The version is its path
+root-application.yaml      the one Application to apply: it holds preflight/prereqs/apps and install/argocd/apps
 postflight/                later, same style as preflight
 docs/                      prerequisites, limitations, rotation (for CCRE review)
 ```
@@ -57,7 +58,7 @@ The scripts `render.sh`, `test.sh` and `apply-customization.sh` are copied from 
 1. kind cluster, MetalLB, local registry, images synced (image-sync).
 2. cert-manager v1.21.3, feature gate `ExperimentalCertificateSigningRequestControllers=true`. Installed by an Argo CD Application from the preflight (`preflight/prereqs/`), like image-sync. If the customer brings their own certified cert-manager, we skip this Application. The ClusterIssuers `vault-tsb-certs` (Y) and `vault-istio-ca` (X) are installed from `preflight/prereqs/pki/` in the next wave. They log in to Vault with the cert-manager ServiceAccount (Kubernetes auth), so no token Secret exists.
 
-   Sequencing: one root Application (`prereqs-root`) holds all the child Applications. Sync waves: 0 cert-manager and ESO, 1 PKI issuers, 2 image-sync, 3 the check. Argo CD waits for each wave to be Healthy. This needs the Application health check in `argocd-cm` (`SETUP.md`, section 3).
+   Sequencing: one root Application (`mp-install-root`) holds all the child Applications. Sync waves: 0 cert-manager and ESO, 1 PKI issuers, 2 image-sync, 3 the check, 4 the Management Plane. Argo CD waits for each wave to be Healthy. This needs the Application health check in `argocd-cm` (`SETUP.md`, section 3).
 3. Postgres and Elasticsearch (`pg-install.yaml`, `es-install.yaml`). Installed by hand, because at the customer they are outside our control anyway. We only check connectivity, with the preflight.
 4. Vault in docker on the `kind` network. Same reason: outside, by hand. Root R created with openssl. X created in Vault and signed by R. Mount and role for Y (`tsb-server` role). Policies. Only connectivity is checked by preflight.
 5. External Secrets Operator (ESO) 2.15.0, also installed by an Argo CD Application from the preflight, together with the `ClusterSecretStore` that points to Vault. The Vault side (KV values, Kubernetes auth, policies) is manual, in `SETUP.md`.
@@ -94,14 +95,15 @@ One Job (`preflight/check/`) with rules (versions, settings) and live tests: ima
 4. Lab only: single node with anti-affinity needs `RollingUpdate` with `maxSurge: 0`, `maxUnavailable: 1` and HPA min 1 (learned in the upgrade work). Fresh install has no old pods, so I will test if it is really needed.
 
 ### Phase 3. PKI objects through Argo CD
-1. `pki/` has two ClusterIssuers: `vault-tsb-certs` (Y path) and `vault-istio-ca` (X path). They only point to token Secret names.
-2. Application `mp-pki`, sync-wave 0, so issuers are Ready before the MP asks.
-3. Check: `kubectl get clusterissuer` READY True.
+1. `preflight/prereqs/pki/` has two ClusterIssuers: `vault-tsb-certs` (Y path) and `vault-istio-ca` (X path). They log in to Vault with the cert-manager ServiceAccount (Kubernetes auth), so no token Secret exists.
+2. Application `pki`, sync-wave 1 of `mp-install-root`, so the issuers are Ready before the MP asks.
+3. Check: `kubectl get clusterissuer` READY True. The preflight check also issues a test Certificate through each one.
 
 ### Phase 4. Management plane
-1. Apply the ManagementPlane CRD once by hand: `kubectl apply --server-side -f crds/1.14.3005/`. The operator cannot install it (it starts only after the Deployment), and Argo CD does not apply chart CRDs in this flow. Without it the CR fails with "no matches for kind". The component CRDs (XCP, Istio and so on) we expect the operator to install itself; to be confirmed on the lab. Option for later: put this CRD in the Argo CD sync as wave -1 with ServerSideApply, so no manual step remains. Before this phase, a server dry-run on a clean kind cluster will confirm what is really needed.
-2. Application `mp`, manual sync. Sync waves: namespace, operator Deployment and RBAC (wave 0), ManagementPlane CR (wave 1). This is to avoid the webhook race we saw in the upgrade demo (CR validated by an operator that is not ready).
-3. Wait with `argocd app wait mp --sync --health --timeout 900`.
+Only render and test are manual. Everything else is applied by `mp-install-root`.
+1. The ManagementPlane CRD is part of the rendered manifests (`crd.yaml`, sync-wave -5, server-side apply). The operator cannot install its own CR definition (it starts only after its Deployment). The component CRDs (XCP, Istio and so on) we expect the operator to install itself; to be confirmed on the lab.
+2. The ExternalSecrets for the admin, Postgres and Elastic Secrets (wave -1) create the Secrets from Vault before the operator starts.
+3. Application `mp`, sync-wave 4 of `mp-install-root`, automated sync (a failed check in wave 3 stops it). Waves inside: CRD -5, ExternalSecrets -1, operator and RBAC 0, ManagementPlane CR 10. This avoids the webhook race we saw in the upgrade demo (CR validated by an operator that is not ready). The version to run is the path of its first source.
 4. Expected: `tsb-certs` Certificate Ready, issued by Y, chain verifies to R. `istio-intermediate-ca-<cluster>` created only after the cluster is registered.
 
 ### Phase 5. Control plane (same cluster, `in-cluster`)

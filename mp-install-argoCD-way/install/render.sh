@@ -13,8 +13,8 @@
 #                                    (versions.yaml: common, family, patches)
 #   manifests/<env>/<version>/*.yaml helm template of the chart with those values (release "mp", namespace "tsb",
 #                                    no hooks, no CRDs, no Secrets)
-#   crds/<version>/*.yaml            the chart's CRDs (ManagementPlane). Applied by hand once: kubectl apply --server-side -f crds/<version>/
-# The ManagementPlane CR gets the sync-wave 10, so Argo CD syncs the operator first and the CR after it is healthy.
+#                                    crd.yaml is the chart's ManagementPlane CRD (the operator cannot install its own CR definition)
+# Sync waves inside manifests/: CRD -5, operator 0 (default), ManagementPlane CR 10. Argo CD syncs them in that order.
 # Argo CD applies manifests/<env>/<active version>/. Everything is committed, so every install and upgrade is reviewed Git YAML.
 #
 # Variables (all optional)
@@ -108,41 +108,24 @@ render_one() {  # <env> <version>
   cp "$tmp/$CHART/templates/"*.yaml "$dest/"
   # the operator must be up before the ManagementPlane CR (its webhook validates the CR)
   yq -i '.metadata.annotations["argocd.argoproj.io/sync-wave"] = "10"' "$dest/mpcr.yaml"
+  # the CRD of the chart goes first. The operator installs the other CRDs itself.
+  cp "$(chart_dir "$v")/crds/mp-crd.yaml" "$dest/crd.yaml"
+  yq -i 'select(.kind == "CustomResourceDefinition").metadata.annotations["argocd.argoproj.io/sync-wave"] = "-5"' "$dest/crd.yaml"
   local m
   for m in "$dest"/*.yaml; do
     awk '{ a[NR] = $0 } END { n = NR; while (n > 0 && a[n] == "") n--; for (i = 1; i <= n; i++) print a[i] }' "$m" > "$m.tmp"
     mv "$m.tmp" "$m"
   done
 
-  # 4. CRDs of the chart version (once per run)
-  if [ ! -e "$WORK/crds-done-$v" ]; then
-    rm -rf "$OUT/crds/$v"; mkdir -p "$OUT/crds/$v"
-    cp "$(chart_dir "$v")/crds/"* "$OUT/crds/$v/"
-    touch "$WORK/crds-done-$v"
-  fi
   printf '  %-10s %-10s -> manifests/%s/%s (%s objects; %s)\n' "$env" "$v" "$env" "$v" "$(ls "$dest" | wc -l | tr -d ' ')" "$summary"
 }
 
 echo "rendering ($( [ -n "$CHECK" ] && echo 'check only, into a temp dir' || echo 'writing into this folder' )):"
 for e in $ENVS; do for v in $VERSIONS; do render_one "$e" "$v"; done; done
 
-# CRD differences between neighbouring versions (information)
-if [ "$VER_SEL" = all ]; then
-  prev=""; crd_note=""
-  for v in $ALL_VERSIONS; do
-    if [ -n "$prev" ] && ! diff -rq "$OUT/crds/$prev" "$OUT/crds/$v" >/dev/null 2>&1; then
-      crd_note="$crd_note $prev->$v"
-    fi
-    prev=$v
-  done
-  if [ -z "$crd_note" ]; then echo "CRDs: identical in all versions"; else
-    echo "CRDs differ between:$crd_note. Argo CD does not apply CRDs here: kubectl apply --server-side -f crds/<version>/ before that version."
-  fi
-fi
-
 if [ -n "$CHECK" ]; then
   stale=0
-  for d in manifests values crds; do
+  for d in manifests values; do
     if ! diff -rq -x .DS_Store "$d" "$OUT/$d" >/dev/null 2>&1; then
       echo "STALE: $d/ differs from a fresh render:" >&2
       diff -rq -x .DS_Store "$d" "$OUT/$d" | sed 's#^#  #' | sed "s#$OUT#<fresh>#" >&2 || true

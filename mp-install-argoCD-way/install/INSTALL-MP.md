@@ -3,25 +3,34 @@
 Cluster: `in-cluster` (this is the MP cluster, CP will be on the same cluster)
 
 Install TSB 1.14.3005, upgrade to 1.14.3020 at the end.
-Needs `../SETUP.md` and `../PREFLIGHT.md` done (the check must be PASS).
+Needs `../SETUP.md` done. The rest is installed by Argo CD from one root Application.
+Only render and test are manual.
 
 Everything runs from `tsb-gitops/mp-install-argoCD-way/install/` unless a path says otherwise.
 
-## 1. Render (manual, on the laptop)
+## 1. Render and test (manual, on the laptop)
 
 Argo CD applies plain YAML from Git, so the Helm chart is flattened first with `helm template`.
 Needs `helm`, `yq` and `python3`.
 
 ```bash
-./render.sh --all        # manifests/in-cluster/<version>/, values/, crds/
-./test.sh                # 83 checks, needs network for the charts
+./render.sh --all        # manifests/in-cluster/<version>/ and values/
+./test.sh                # 95 checks, needs network for the charts
 git diff                 # read it
 ```
 
-Commit and push. After this, run `./render.sh --check` before every push (it fails if a rendered file is out of date).
+Commit and push. Run `./render.sh --check` before every push (it fails if a rendered file is out of date).
 
-What is rendered: the operator (Deployment, RBAC, ServiceAccount, Service) and the ManagementPlane CR.
-The CR has sync-wave 10, so the operator is started first. There is no Secret in the output.
+What is rendered for each version (`manifests/in-cluster/<version>/`):
+
+| File | Sync wave |
+|---|---|
+| `crd.yaml` (ManagementPlane CRD, the operator cannot install its own) | -5 |
+| operator: Deployment, RBAC, ServiceAccount, Service | 0 |
+| `mpcr.yaml` (ManagementPlane CR) | 10 |
+
+The ExternalSecrets for the three Secrets (`secrets/in-cluster/`) are at wave -1, so the Secrets exist before the operator starts.
+There is no Secret in the rendered output.
 
 Settings are in `environments/in-cluster/values.yaml`. `certIssuer` uses the two ClusterIssuers from the preflight:
 
@@ -30,62 +39,51 @@ Settings are in `environments/in-cluster/values.yaml`. `certIssuer` uses the two
 | `tsb-certs` (front envoy) | `vault-tsb-certs` (Y) |
 | Istio intermediate CAs | `vault-istio-ca` (X) |
 
-## 2. ManagementPlane CRD (once)
+## 2. Before the first sync
 
-The operator cannot install its own CR definition, so apply it by hand:
+- Vault KV has the values (`../SETUP.md` section 5.6): `secret/tsb/admin` (password), `secret/tsb/postgres`, `secret/tsb/elastic`.
+- The addresses in `../PREFLIGHT.md` section 1 are filled in.
+- The Application health patch is applied (`../SETUP.md` section 3).
+
+## 3. Install
+
+One file starts everything, from `tsb-gitops/`:
 
 ```bash
-kubectl apply --server-side -f crds/1.14.3005/
-kubectl get crd managementplanes.install.tetrate.io
+kubectl -n argocd apply -f argocd-config/appproject-tsb.yaml
+kubectl -n argocd apply -f mp-install-argoCD-way/preflight/prereqs/appproject.yaml
+kubectl -n argocd apply -f mp-install-argoCD-way/root-application.yaml
 ```
 
-The operator installs the other CRDs when it starts. 1.14.3005 and 1.14.3020 have the same CRD.
+`mp-install-root` syncs its child Applications in waves and waits for each wave to be Healthy:
 
-## 3. Secrets
+| Wave | Application | What |
+|---|---|---|
+| 0 | `cert-manager`, `external-secrets` | cert-manager, ESO and the Vault store |
+| 1 | `pki` | ClusterIssuers `vault-tsb-certs` and `vault-istio-ca` |
+| 2 | `image-sync` | TSB images to the local registry |
+| 3 | `mp-install-check` | the check of everything above (`../PREFLIGHT.md`) |
+| 4 | `mp` | the Management Plane |
 
-The three Secrets come from Vault KV through ESO (`secrets/in-cluster/`). Nothing secret is in Git.
+A failed check stops the install: `mp` does not start.
 
-| Secret | Vault KV |
-|---|---|
-| `admin-credentials` | `secret/tsb/admin` (password, stored as sha256 like the chart does) |
-| `postgres-credentials` | `secret/tsb/postgres` |
-| `elastic-credentials` | `secret/tsb/elastic` |
-
-The values must be in Vault already (`../SETUP.md` section 5.6). Then:
-
-```bash
-kubectl -n argocd apply -f argocd/secrets-application.yaml
-kubectl -n tsb get externalsecret                  # all three SecretSynced / Ready
-kubectl -n tsb get secret admin-credentials postgres-credentials elastic-credentials
-```
-
-If an ExternalSecret is not Ready: `kubectl -n tsb describe externalsecret <name>`.
-
-## 4. Install
+Inside `mp`, Argo CD applies the CRD first, then the three Secrets, then the operator, then the ManagementPlane CR.
 
 ```bash
-kubectl -n argocd apply -f argocd/applicationset.yaml
-argocd app get mp                                  # OutOfSync, nothing is applied yet
-argocd app sync mp
-```
-
-The ApplicationSet reads `environments/in-cluster/active.yaml` (the version to run). Sync is manual.
-
-Argo CD starts the operator first and the ManagementPlane CR after the operator is healthy.
-
-```bash
+argocd app list
+kubectl -n tsb get externalsecret                  # all three Ready
 kubectl -n tsb get pods -w
 kubectl -n tsb get managementplane managementplane -o yaml | yq '.status'
 ```
 
-Wait until all pods are Running (a few minutes). The `tsb` namespace should have the operator, `tsb`, `iam`, `mpc`, `oap`, `otel-collector`, `web`, `envoy` and `xcp-central`.
+Wait until all pods are Running (a few minutes).
 
-## 5. Check
+## 4. Check
 
 Certificates, from cert-manager through Vault:
 
 ```bash
-kubectl -n tsb get certificate                     # tsb-certs, istio-intermediate-ca-<cluster> if a CP exists: READY True
+kubectl -n tsb get certificate                     # tsb-certs READY True
 kubectl get clusterissuer                          # both READY True
 kubectl -n tsb get secret tsb-certs -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -subject -issuer   # issuer: Y
 ```
@@ -99,13 +97,13 @@ kubectl -n tsb get svc envoy                       # EXTERNAL-IP from MetalLB
 Open `https://<EXTERNAL-IP>:8443` and log in as `admin` with the password in Vault (`secret/tsb/admin`).
 The browser shows a warning until R is trusted. R is `~/pki-R/R.crt`.
 
-Run the preflight check again (change `RUN_ID` in `../preflight/check/config.yaml`). The pki, ESO and Postgres lines must stay PASS.
-
-## 6. If it does not come up
+## 5. If it does not come up
 
 | What you see | Look at |
 |---|---|
-| Operator Pending or ImagePullBackOff | the image is missing in the registry: `kubectl -n tsb describe pod`, then the preflight check (image lists) |
+| `mp-install-root` stuck at a wave | `argocd app list`: the first Application that is not Healthy. `argocd app get <name>` |
+| `mp` does not start | the check failed: `kubectl -n preflight logs job/mp-install-check -c check` |
+| Operator Pending or ImagePullBackOff | the image is missing in the registry: `kubectl -n tsb describe pod`, then the check (image lists) |
 | CR rejected by the webhook | the message names the field. `certIssuer` keys are the usual cause: `kubectl -n tsb describe managementplane` |
 | ExternalSecret not Ready | Vault path or key is wrong: `kubectl -n tsb describe externalsecret <name>` |
 | `tsb-certs` Certificate not Ready | `kubectl -n tsb describe certificate tsb-certs`, `kubectl get clusterissuer`, Vault log |
@@ -113,28 +111,22 @@ Run the preflight check again (change `RUN_ID` in `../preflight/check/config.yam
 | Pod Pending (anti-affinity) | one node: the lab values already set `replicaCount: 1`. A new component may need the same |
 | `mp` OutOfSync only on `ManagementPlane` | the operator changed a field of the CR. `argocd app diff mp` shows which one |
 
-## 7. Upgrade to 1.14.3020
+## 6. Upgrade to 1.14.3020
 
-Both versions are rendered already, and the images are in the registry (the preflight check looks them up).
+Both versions are rendered already, and the images are in the registry (the check looks them up).
 
 1. Take a Postgres backup (not automated here).
-2. Change the version in `environments/in-cluster/active.yaml`:
+2. In `argocd/apps/mp.yaml` change the version in the first path:
 
    ```yaml
-   version: 1.14.3020
+   path: mp-install-argoCD-way/install/manifests/in-cluster/1.14.3020
    ```
 
-3. Commit and push. Then:
+3. Run `./test.sh --quick`, commit and push. `mp` syncs by itself (the root applies the change, `mp` has automated sync).
 
    ```bash
-   ./test.sh --quick
-   argocd app get mp                                # OutOfSync
    argocd app diff mp                               # only the operator image and the chart label change
-   argocd app sync mp
    kubectl -n tsb get pods -w
    ```
 
-The CRD does not change between these two versions (`./render.sh --all` prints "CRDs: identical").
-If the CRD differs in a later version, apply `crds/<version>/` by hand before the sync.
-
-Rollback is the same change in the other direction.
+The CRD and the CR settings are the same in both versions. Rollback is the same change in the other direction.

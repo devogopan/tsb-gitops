@@ -28,10 +28,10 @@ Registry address (`SETUP.md` section 4) goes in:
 
 ```bash
 kubectl -n argocd apply -f mp-install-argoCD-way/preflight/prereqs/appproject.yaml
-kubectl -n argocd apply -f mp-install-argoCD-way/preflight/prereqs/root-application.yaml
+kubectl -n argocd apply -f mp-install-argoCD-way/root-application.yaml
 ```
 
-`prereqs-root` holds the child Applications in `preflight/prereqs/apps/`.
+`mp-install-root` holds the child Applications of `preflight/prereqs/apps/` and `install/argocd/apps/`. Without `install/` rendered and pushed, stop after wave 3 (see `install/INSTALL-MP.md`).
 Argo CD syncs them in waves and waits for each wave to be Healthy:
 
 | Wave | Application | What |
@@ -50,10 +50,10 @@ kubectl get clustersecretstore vault-backend      # READY True
 kubectl get clusterissuer                         # both READY True
 ```
 
-If a wave fails, the next ones do not start. Fix it and sync `prereqs-root` again:
+If a wave fails, the next ones do not start. Fix it and sync `mp-install-root` again:
 
 ```bash
-argocd app sync prereqs-root
+argocd app sync mp-install-root
 ```
 
 ## 3. The check
@@ -86,7 +86,7 @@ If the ESO namespace goes first, the namespace hangs in Terminating (`externalse
 
 ```bash
 # 1. stop the root, then remove the children with what they installed
-argocd app delete prereqs-root -y
+argocd app delete mp-install-root -y
 kubectl delete externalsecret --all -A --ignore-not-found
 for a in mp-install-check mp-install-image-sync pki external-secrets cert-manager; do
   argocd app delete $a --cascade -y
