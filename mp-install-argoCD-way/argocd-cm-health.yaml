@@ -3,7 +3,8 @@
 #   kubectl -n argocd patch configmap argocd-cm --type merge --patch-file mp-install-argoCD-way/argocd-cm-health.yaml
 #   kubectl -n argocd rollout restart statefulset/argocd-application-controller
 #
-# Not synced yet: Progressing. Sync running: Progressing. Sync failed: Degraded. Sync done: the health of its resources.
+# Not synced yet: Progressing. Sync running: Progressing. Sync failed: Degraded.
+# Sync done, or Synced without any sync needed: the health of its resources.
 # Without the sync result, a child whose sync failed (nothing created) looks Healthy and the next wave starts anyway.
 data:
   resource.customizations.health.argoproj.io_Application: |
@@ -13,7 +14,12 @@ data:
     if obj.status ~= nil then
       local op = obj.status.operationState
       if op == nil then
-        hs.message = "not synced yet"
+        -- no sync was ever needed (everything already matched) or the first sync has not started
+        if obj.status.sync ~= nil and obj.status.sync.status == "Synced" and obj.status.health ~= nil then
+          hs.status = obj.status.health.status
+        else
+          hs.message = "not synced yet"
+        end
       elseif op.phase == "Running" or op.phase == "Terminating" then
         hs.message = "sync running"
       elseif op.phase == "Failed" or op.phase == "Error" then
