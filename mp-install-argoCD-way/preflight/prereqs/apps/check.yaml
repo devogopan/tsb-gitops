@@ -2,7 +2,7 @@
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: mp-install-check
+  name: mp-preflight
   namespace: argocd
   annotations:
     argocd.argoproj.io/sync-wave: "3"
@@ -14,7 +14,7 @@ spec:
     path: mp-install-argoCD-way/preflight/check
   destination:
     server: https://kubernetes.default.svc
-    namespace: preflight
+    namespace: mp-preflight
   syncPolicy:
     automated:
       prune: false

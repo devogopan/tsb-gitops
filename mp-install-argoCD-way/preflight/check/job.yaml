@@ -15,13 +15,13 @@
 #   It only reads status of ExternalSecrets, Issuers and Certificates and the public certificate of a CertificateRequest.
 #   The database logins reach the pod through ExternalSecret hooks (externalsecrets.yaml) that this Job deletes at the end.
 #   It prints PASS / WARN / FAIL lines and never a value.
-# Test objects are removed at the end. The result goes to ConfigMap preflight-<RUN_ID>.
+# Test objects are removed at the end. The result goes to ConfigMap mp-preflight-<RUN_ID>.
 # The Job exits 1 on any FAIL (so the Argo CD sync fails too). A WARN does not fail it.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: mp-install-check
-  namespace: preflight
+  name: mp-preflight
+  namespace: mp-preflight
   annotations:
     argocd.argoproj.io/hook: Sync
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
@@ -37,7 +37,7 @@ spec:
         sidecar.istio.io/inject: "false"
     spec:
       restartPolicy: Never
-      serviceAccountName: preflight-check
+      serviceAccountName: mp-preflight-check
       volumes:
         - name: out
           emptyDir: {}
@@ -90,7 +90,7 @@ spec:
           args:
             - |
               set -u
-              NS=preflight
+              NS=mp-preflight
               D="$(mktemp -d)"; : > "$D/fail"; : > "$D/warn"
               pass() { echo "PASS: $1"; }
               warn() { echo "WARN: $1"; printf '%s\n' "$1" >> "$D/warn"; }
@@ -348,10 +348,10 @@ spec:
               [ "$NF" = 0 ] && RESULT=pass || RESULT=fail
               echo "RESULT: $RESULT ($NF failures, $NW warnings)"
 
-              CM="preflight-${RUN_ID}"
+              CM="mp-preflight-${RUN_ID}"
               kc get configmap "$CM" >/dev/null 2>&1 || kc create configmap "$CM" >/dev/null
               kc patch configmap "$CM" --type merge -p "$(jq -nc \
                 --arg r "$RESULT" --arg f "$(join < "$D/fail")" --arg w "$(join < "$D/warn")" \
                 --arg v "$TSB_VERSIONS" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-                '{data: {"mp-install-check": $r, "mp-install-check.failures": $f, "mp-install-check.warnings": $w, "mp-install-check.tsbVersion": $v, "mp-install-check.completedAt": $t}}')" >/dev/null
+                '{data: {"mp-preflight": $r, "mp-preflight.failures": $f, "mp-preflight.warnings": $w, "mp-preflight.tsbVersion": $v, "mp-preflight.completedAt": $t}}')" >/dev/null
               [ "$NF" = 0 ]

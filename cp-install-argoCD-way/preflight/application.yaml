@@ -1,0 +1,23 @@
+# Registers the cluster in TSB and puts its key in istio-system. Apply by hand after the MP is installed (install/INSTALL-MP.md):
+#   kubectl -n argocd apply -f cp-install-argoCD-way/preflight/application.yaml
+# No automated sync: it changes TSB (creates the Cluster). Run it on purpose:
+#   argocd app sync cp-preflight
+#   kubectl -n cp-preflight logs job/cp-preflight
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cp-preflight
+  namespace: argocd
+spec:
+  project: tsb
+  source:
+    repoURL: git@github.com:devogopan/tsb-gitops.git
+    targetRevision: main
+    path: cp-install-argoCD-way/preflight
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cp-preflight
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true

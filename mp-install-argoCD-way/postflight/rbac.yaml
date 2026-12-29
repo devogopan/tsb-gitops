@@ -3,13 +3,13 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: mp-postflight
-  namespace: postflight
+  namespace: mp-postflight
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: mp-postflight-result
-  namespace: postflight
+  namespace: mp-postflight
 rules:
   - apiGroups: [""]
     resources: ["configmaps"]
@@ -19,10 +19,10 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: mp-postflight-result
-  namespace: postflight
+  namespace: mp-postflight
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mp-postflight-result}
 subjects:
-  - {kind: ServiceAccount, name: mp-postflight, namespace: postflight}
+  - {kind: ServiceAccount, name: mp-postflight, namespace: mp-postflight}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -53,7 +53,7 @@ metadata:
   namespace: tsb
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: mp-postflight-read}
 subjects:
-  - {kind: ServiceAccount, name: mp-postflight, namespace: postflight}
+  - {kind: ServiceAccount, name: mp-postflight, namespace: mp-postflight}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -73,4 +73,4 @@ metadata:
   name: mp-postflight
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: mp-postflight}
 subjects:
-  - {kind: ServiceAccount, name: mp-postflight, namespace: postflight}
+  - {kind: ServiceAccount, name: mp-postflight, namespace: mp-postflight}

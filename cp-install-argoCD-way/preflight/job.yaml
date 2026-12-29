@@ -1,0 +1,147 @@
+# CP preflight. Checks what the CP needs, then registers the cluster in TSB through the REST API and puts the cluster key in istio-system as Secret
+# cluster-service-account (keys clusterFqn and jwk, the format the controlplane chart makes from secrets.clusterServiceAccount).
+#   0. Elasticsearch (telemetryStore of the CP) answers and the ExternalSecret elastic-credentials in istio-system is synced. Else stop
+#   1. Secret exists already          -> nothing to do (to make a new key: delete the Secret and sync again)
+#   2. the front envoy chain verifies against the public certificate of Y (the admin password is not sent otherwise)
+#   3. admin login, GET the cluster   -> 401 stop. 404: POST /clusters (TSB makes the cluster, its service account and key)
+#                                        200: POST .../serviceaccounts/auto-cluster-<name>/keys (a new key)
+#   4. the private key goes through a pipe into "kubectl create" in istio-system. It is never written to a file, never in
+#      a command line and never printed. Nothing is written to Git or Vault.
+#   5. the service account must have the admin role in the organization (WARN if not seen in the policy)
+# SECURITY: the admin password is an ExternalSecret hook, deleted by this Job at the end. This Job cannot read Secrets.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cp-preflight
+  namespace: cp-preflight
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-options: ServerSideApply=false
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: cp-preflight
+      containers:
+        - name: cp-preflight
+          image: docker.io/alpine/k8s:1.34.13
+          envFrom:
+            - configMapRef: {name: cp-preflight-config}
+            - secretRef: {name: cp-admin-creds}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              D="$(mktemp -d)"; : > "$D/fail"
+              pass() { echo "PASS: $1"; }
+              warn() { echo "WARN: $1"; }
+              fail() { echo "FAIL: $1"; printf '%s\n' "$1" >> "$D/fail"; }
+              cleanup() {
+                # the admin password lives only while this Job runs
+                kubectl -n cp-preflight delete externalsecret cp-admin-creds --ignore-not-found >/dev/null 2>&1
+                NF="$(wc -l < "$D/fail" | tr -d ' ')"
+                if [ "$NF" = 0 ]; then R=pass; else R=fail; fi
+                kubectl -n cp-preflight get configmap cp-preflight-last >/dev/null 2>&1 || kubectl -n cp-preflight create configmap cp-preflight-last >/dev/null 2>&1
+                kubectl -n cp-preflight patch configmap cp-preflight-last --type merge -p \
+                  "{\"data\":{\"result\":\"$R\",\"cluster\":\"$CLUSTER_NAME\",\"completedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}" >/dev/null 2>&1
+              }
+              trap cleanup EXIT
+              die() { fail "$1"; exit 1; }
+              command -v openssl >/dev/null 2>&1 || apk add --no-cache openssl >/dev/null 2>&1 || true
+
+              API="https://$TSB_ADDR/v2/organizations/$TSB_ORG"
+              SA="auto-cluster-$CLUSTER_NAME"
+              CLUSTER_FQN="organizations/$TSB_ORG/clusters/$CLUSTER_NAME"
+
+              # call the API as admin. $1 method, $2 path, $3 JSON body (optional). Sets CODE and BODY (in memory only).
+              # the credentials go to curl through stdin (-K -), so they are in no command line
+              api() {
+                OUT="$(printf 'user = "%s:%s"\n' "$TSB_ADMIN_USER" "$TSB_ADMIN_PASSWORD" | \
+                  curl -sk --max-time 30 -K - -X "$1" "$API$2" -H 'Content-Type: application/json' ${3:+-d "$3"} -w '\n%{http_code}' 2>/dev/null)"
+                CODE="$(printf '%s\n' "$OUT" | tail -n 1)"
+                BODY="$(printf '%s\n' "$OUT" | sed '$d')"
+              }
+              # number of keys with a private part in the response (a cluster response or a service account response)
+              KEYS='[(.serviceAccount // .) | .keys[]? | select((.privateKey // "") != "")]'
+
+              echo "cp-preflight: cluster $CLUSTER_NAME in organization $TSB_ORG"
+
+              # 0. the telemetry store of the CP: Elasticsearch answers, and its login (ExternalSecret) is synced in the CP namespace
+              ESC="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$ES_URL/" 2>/dev/null || true)"
+              case "$ESC" in
+                2??|401|403) pass "elasticsearch $ES_URL answers (HTTP $ESC)" ;;
+                *) fail "elasticsearch $ES_URL does not answer (HTTP ${ESC:-none})" ;;
+              esac
+              ESR="$(kubectl -n "$TARGET_NAMESPACE" get externalsecret "$ES_EXTERNALSECRET" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
+              if [ "$ESR" = True ]; then pass "externalsecret $TARGET_NAMESPACE/$ES_EXTERNALSECRET is synced"; else fail "externalsecret $TARGET_NAMESPACE/$ES_EXTERNALSECRET is not synced (status '${ESR:-missing}')"; fi
+              [ ! -s "$D/fail" ] || exit 1      # nothing is changed in TSB while a prerequisite is missing
+
+              # 1. already there?  A server dry run of "create" tells it without reading the Secret.
+              if kubectl -n "$TARGET_NAMESPACE" create secret generic "$TARGET_SECRET" --dry-run=server --from-literal=k=v -o name >/dev/null 2>"$D/err"; then
+                :
+              elif grep -q AlreadyExists "$D/err"; then
+                pass "secret $TARGET_NAMESPACE/$TARGET_SECRET exists already. Nothing to do (delete it to make a new key)"
+                exit 0
+              else
+                die "cannot create secrets in $TARGET_NAMESPACE: $(head -c 200 "$D/err" | tr '\n' ' ')"
+              fi
+              pass "secret $TARGET_NAMESPACE/$TARGET_SECRET does not exist yet"
+
+              # 2. the chain of the front envoy must verify before the password is sent
+              curl -s --max-time 10 "$VAULT_ADDR/v1/pki_tsb_certs/ca/pem" > "$D/y.pem" 2>/dev/null
+              if [ ! -s "$D/y.pem" ] || ! command -v openssl >/dev/null 2>&1; then die "cannot verify the front envoy (no openssl, or no public certificate of Y from Vault)"; fi
+              V="$(echo | openssl s_client -connect "$TSB_ADDR" -CAfile "$D/y.pem" -partial_chain 2>/dev/null | grep -E 'Verify return code|Verification' | head -1)"
+              case "$V" in
+                *"return code: 0"*|*"Verification: OK"*) pass "front envoy $TSB_ADDR: certificate verifies against Y" ;;
+                *) die "front envoy $TSB_ADDR: certificate does not verify against Y (${V:-no answer}). The admin password was not sent" ;;
+              esac
+
+              # 3. login and the cluster
+              api GET "/clusters/$CLUSTER_NAME"
+              case "$CODE" in
+                401|403) die "admin login refused (HTTP $CODE)" ;;
+                404)
+                  api POST "/clusters" "{\"name\":\"$CLUSTER_NAME\",\"cluster\":{\"description\":\"created by cp-preflight\"}}"
+                  [ "$CODE" = 200 ] || die "create cluster failed (HTTP $CODE)"
+                  pass "cluster $CLUSTER_NAME created in TSB"
+                  ;;
+                200)
+                  pass "cluster $CLUSTER_NAME exists in TSB. Making a new key for $SA"
+                  api POST "/serviceaccounts/$SA/keys" '{"keyEncoding":"JWK"}'
+                  if [ "$CODE" = 404 ]; then
+                    api POST "/serviceaccounts" "{\"name\":\"$SA\",\"serviceAccount\":{\"displayName\":\"Cluster $CLUSTER_NAME service account\"},\"keyEncoding\":\"JWK\"}"
+                  fi
+                  [ "$CODE" = 200 ] || die "key for $SA failed (HTTP $CODE)"
+                  ;;
+                *) die "reading the cluster failed (HTTP $CODE)" ;;
+              esac
+              N="$(printf '%s' "$BODY" | jq "$KEYS | length" 2>/dev/null || echo 0)"
+              [ "${N:-0}" -ge 1 ] || die "TSB answered without a private key"
+
+              # 4. key -> Secret, through a pipe
+              if printf '%s' "$BODY" | jq -c --arg fqn "$CLUSTER_FQN" --arg ns "$TARGET_NAMESPACE" --arg n "$TARGET_SECRET" \
+                "{apiVersion:\"v1\",kind:\"Secret\",metadata:{name:\$n,namespace:\$ns,labels:{\"app.kubernetes.io/managed-by\":\"cp-preflight\"}},type:\"Opaque\",stringData:{clusterFqn:\$fqn,jwk:($KEYS | last | .privateKey)}}" \
+                | kubectl create -f - >/dev/null 2>"$D/err"; then
+                pass "secret $TARGET_NAMESPACE/$TARGET_SECRET created (clusterFqn $CLUSTER_FQN, jwk)"
+              else
+                die "creating the secret failed: $(head -c 200 "$D/err" | tr '\n' ' ')"
+              fi
+              BODY=""; OUT=""
+
+              # 5. the service account needs the admin role in the organization
+              api GET "/policy"
+              if [ "$CODE" = 200 ] && printf '%s' "$BODY" | grep -q "serviceaccounts/$SA"; then
+                pass "service account $SA appears in the organization policy"
+              else
+                warn "service account $SA not found in the organization policy (HTTP $CODE). Check that it has the admin role, or the CP is refused"
+              fi
+
+              echo "RESULT: $([ -s "$D/fail" ] && echo fail || echo pass)"
+              [ ! -s "$D/fail" ]

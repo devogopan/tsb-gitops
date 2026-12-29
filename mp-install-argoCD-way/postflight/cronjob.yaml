@@ -1,10 +1,10 @@
-# The hourly run. It is always there. To stop it for a while: kubectl -n postflight patch cronjob mp-postflight -p '{"spec":{"suspend":true}}'
-# To run it now: argocd app sync mp-postflight (the Job in job.yaml), or kubectl -n postflight create job --from=cronjob/mp-postflight now-1
+# The hourly run. It is always there. To stop it for a while: kubectl -n mp-postflight patch cronjob mp-postflight -p '{"spec":{"suspend":true}}'
+# To run it now: argocd app sync mp-postflight (the Job in job.yaml), or kubectl -n mp-postflight create job --from=cronjob/mp-postflight now-1
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: mp-postflight
-  namespace: postflight
+  namespace: mp-postflight
 spec:
   schedule: "0 * * * *"
   concurrencyPolicy: Forbid

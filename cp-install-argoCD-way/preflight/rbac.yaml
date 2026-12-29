@@ -1,0 +1,55 @@
+# What the CP preflight Job may do. It cannot read any Secret, cannot get a Vault token and cannot mint a service account token.
+#   preflight    : write its result ConfigMap, delete its own ExternalSecret (by name)
+#   istio-system : read the status of the ExternalSecret elastic-credentials. CREATE Secrets (no get, no list, no update, no delete). It also uses a server dry run of "create" to see
+#                  whether cluster-service-account exists, without reading it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cp-preflight
+  namespace: cp-preflight
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cp-preflight
+  namespace: cp-preflight
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "patch"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    resourceNames: ["cp-admin-creds"]
+    verbs: ["delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cp-preflight
+  namespace: cp-preflight
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cp-preflight}
+subjects:
+  - {kind: ServiceAccount, name: cp-preflight, namespace: cp-preflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cp-preflight-write-secret
+  namespace: istio-system
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  # status of the ExternalSecret elastic-credentials (not the Secret)
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cp-preflight-write-secret
+  namespace: istio-system
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cp-preflight-write-secret}
+subjects:
+  - {kind: ServiceAccount, name: cp-preflight, namespace: cp-preflight}

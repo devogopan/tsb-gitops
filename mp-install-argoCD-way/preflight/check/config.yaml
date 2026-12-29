@@ -4,7 +4,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: check-config
-  namespace: preflight
+  namespace: mp-preflight
 data:
   RUN_ID: "run-001"
   TSB_VERSIONS: "1.14.3005 1.14.3020"      # install version and upgrade version

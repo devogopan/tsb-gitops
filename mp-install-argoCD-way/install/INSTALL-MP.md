@@ -64,8 +64,8 @@ Settings are in `environments/in-cluster/values.yaml`. `certIssuer` uses the two
 The preflight is the gate. Look at it yourself:
 
 ```bash
-argocd app list                                    # all Healthy, including mp-install-root and mp-install-check
-kubectl -n preflight logs job/mp-install-check -c check | tail -5      # RESULT: pass
+argocd app list                                    # all Healthy, including prereqs-root and mp-preflight
+kubectl -n mp-preflight logs job/mp-preflight -c check | tail -5      # RESULT: pass
 kubectl -n tsb get externalsecret,secret           # admin-credentials, postgres-credentials, elastic-credentials
 ```
 
@@ -81,7 +81,7 @@ argocd app get mp                                  # OutOfSync, nothing applied
 argocd app sync mp
 ```
 
-`mp` has no automated sync and is not part of `mp-install-root`. Argo CD applies, in this order: the CRD, the operator, then the ManagementPlane CR (after the operator is healthy).
+`mp` has no automated sync and is not part of `prereqs-root`. Argo CD applies, in this order: the CRD, the operator, then the ManagementPlane CR (after the operator is healthy).
 
 ```bash
 kubectl -n tsb get pods -w
@@ -136,17 +136,17 @@ kubectl -n argocd apply -f mp-install-argoCD-way/postflight/application.yaml    
 
 | What | How |
 |---|---|
-| Every hour | a CronJob (`mp-postflight` in namespace `postflight`) runs the check |
+| Every hour | a CronJob (`mp-postflight` in namespace `mp-postflight`) runs the check |
 | Right now | `argocd app sync mp-postflight` (a hook Job runs the same script) |
-| Result | `kubectl -n postflight logs job/mp-postflight-now`, `kubectl -n postflight get jobs`, `kubectl -n postflight get cm mp-postflight-last -o yaml` |
-| Pause it | `kubectl -n postflight patch cronjob mp-postflight -p '{"spec":{"suspend":true}}'` (set `false` to resume) |
+| Result | `kubectl -n mp-postflight logs job/mp-postflight-now`, `kubectl -n mp-postflight get jobs`, `kubectl -n mp-postflight get cm mp-postflight-last -o yaml` |
+| Pause it | `kubectl -n mp-postflight patch cronjob mp-postflight -p '{"spec":{"suspend":true}}'` (set `false` to resume) |
 
 What it checks: the ManagementPlane phase, every component and the version; every Deployment ready and no pod crash-looping (restarts over 5 are a WARN);
 every Certificate Ready and not close to expiry (WARN under 15 days, FAIL under 3); both ClusterIssuers, the ClusterSecretStore and the ExternalSecrets of `tsb`;
 Vault reachable and unsealed; the front envoy answers and its certificate verifies against Y.
 
 It is read-only. It never reads a Secret or gets a token. It cannot log in as `admin`, because that needs the password.
-A failed hourly run stays in `kubectl -n postflight get jobs` (the last 5 failed, 3 successful). Argo CD does not alert on it. Add a notification later if you need one.
+A failed hourly run stays in `kubectl -n mp-postflight get jobs` (the last 5 failed, 3 successful). Argo CD does not alert on it. Add a notification later if you need one.
 On an upgrade, change `EXPECTED_VERSION` in `postflight/config.yaml` together with the version in `mp-application.yaml` (`./test.sh` checks that they match).
 
 ## 6. If it does not come up
@@ -196,3 +196,7 @@ kubectl delete crd managementplanes.install.tetrate.io
 ```
 
 Then the preflight can be reset (`../PREFLIGHT.md`, section 4). The namespace `tsb` and the three Secrets belong to `mp-secrets`.
+
+## 9. Next: the Control Plane
+
+The CP is in `../../cp-install-argoCD-way/` (`PREFLIGHT-CP.md` first).

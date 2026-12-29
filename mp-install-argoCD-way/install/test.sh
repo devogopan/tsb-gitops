@@ -14,6 +14,7 @@
 #   4 versions    both versions render, install and upgrade CRs are the same except the labels
 #   5 selector    the mp Application points to a rendered version and its second path exists
 #   6 guards      the safety stops work: a Secret in values, a stale render, a bad customization file   [full only]
+#   9 cp-preflight the CP preflight (../../cp-install-argoCD-way): Job script, RBAC, ExternalSecrets, Application, CP values
 #   8 postflight the hourly check of the running MP: script, CronJob, read-only RBAC, expected version
 #   7 security    no Job can read a Secret or mint a token, credentials are hooks the Jobs delete, the store is restricted,
 #                 and (full only) the ExternalSecret templates produce the same Secrets as the chart, with fake values
@@ -209,7 +210,7 @@ for f in $CHK/job.yaml $ISY/job.yaml; do
   no  "$n: the script never asks for a token"                     grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $f
   no  "$n: the script never prints a secret variable"             grep -Eq 'echo[^|;]*\$\{?(PGPASSWORD|ELASTIC_PASSWORD|TCTL_IMAGE_SYNC_APIKEY|JWT|TOKEN)' $f
 done
-eq "ClusterSecretStore is limited to the namespaces that need it" "image-sync,preflight,tsb" "$(yq -r '.spec.conditions[0].namespaces | sort | join(",")' $PRE/prereqs/eso-store/clustersecretstore.yaml)"
+eq "ClusterSecretStore is limited to the namespaces that need it" "cp-preflight,image-sync,istio-system,mp-preflight,tsb" "$(yq -r '.spec.conditions[0].namespaces | sort | join(",")' $PRE/prereqs/eso-store/clustersecretstore.yaml)"
 eq "the check sees the image lists only in the image-sync namespace, one ConfigMap" "image-sync-images" "$(yq -r 'select(.kind == "Role" and .metadata.namespace == "image-sync") | .rules[0].resourceNames[0]' $CHK/rbac.yaml | grep -v '^---$')"
 no "no Secret is rendered or stored in Git (manifests, values, secrets/)" grep -rq '^kind: Secret$' manifests values secrets
 
@@ -280,6 +281,36 @@ eq  "no write verb in the tsb Role (read-only)"     "0" "$(yq -r 'select(.kind =
 no  "no permission to create service account tokens" grep -q 'serviceaccounts/token' $PF/rbac.yaml
 no  "the script never reads a Secret"               grep -Eq 'get secret|get secrets' $PF/postflight.sh
 no  "the script never asks for a token"             grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $PF/postflight.sh
+
+# ---------------------------------------------------------------------------------------------------------------------
+section "9 cp-preflight"
+CPD=../../cp-install-argoCD-way
+CPF=$CPD/preflight
+CPS=$(mktemp -d)
+yes "cp-preflight kustomization renders"            sh -c "kubectl kustomize $CPF >/dev/null"
+yq 'select(.kind == "Job") | .spec.template.spec.containers[0].args[0]' $CPF/job.yaml > "$CPS/job.sh"
+yes "cp-preflight script has valid shell syntax"    sh -n "$CPS/job.sh"
+rm -rf "$CPS"
+eq  "cp-preflight Application reads the cp-install preflight folder" "cp-install-argoCD-way/preflight" "$(yq -r '.spec.source.path' $CPF/application.yaml)"
+eq  "cp-preflight Application has no automated sync (it changes TSB)" "null" "$(yq '.spec.syncPolicy.automated' $CPF/application.yaml)"
+eq  "the only verb on Secrets is create"            "create" "$(yq -r 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select(.resources[] == "secrets") | .verbs[]' $CPF/rbac.yaml | grep -v '^---$' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+eq  "the Secret create Role is in the CP namespace only" "istio-system" "$(yq -r 'select(.kind == "Role") | select(.rules[].resources[] == "secrets") | .metadata.namespace' $CPF/rbac.yaml | grep -v '^---$' | sort -u)"
+no  "no ClusterRole in cp-preflight"                grep -q '^kind: ClusterRole' $CPF/rbac.yaml
+no  "no permission to create service account tokens" grep -q 'serviceaccounts/token' $CPF/rbac.yaml
+no  "the script never reads a Secret"               grep -Eq 'get secret|get secrets|-o jsonpath=.\{\.data' $CPF/job.yaml
+no  "the script never asks for a token"             grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $CPF/job.yaml
+no  "the script never prints the key or the password" grep -Eq 'echo[^|;]*(\$BODY|\$OUT|privateKey|TSB_ADMIN_PASSWORD)' $CPF/job.yaml
+no  "the script writes no key to a file"            grep -Eq '>[[:space:]]*"?\$D/(body|key|sa)' $CPF/job.yaml
+yes "the Job deletes its ExternalSecret on exit (trap)" grep -q 'trap cleanup EXIT' $CPF/job.yaml
+eq  "the admin password ExternalSecret is a Sync hook" "Sync" "$(yq -r '.metadata.annotations["argocd.argoproj.io/hook"]' $CPF/externalsecret.yaml)"
+eq  "the Job may delete only its ExternalSecret"    "cp-admin-creds" "$(yq -r 'select(.kind == "Role" and .metadata.namespace == "cp-preflight") | .rules[] | select(.verbs[] == "delete") | .resourceNames[0]' $CPF/rbac.yaml | grep -v '^---$')"
+eq  "elastic-credentials ExternalSecret stays (not a hook)" "none" "$(yq -r '.metadata.annotations["argocd.argoproj.io/hook"] // "none"' $CPF/elastic-credentials.yaml)"
+eq  "elastic-credentials has the chart's keys"      "password username" "$(yq -r '.spec.target.template.data | keys | sort | join(" ")' $CPF/elastic-credentials.yaml)"
+eq  "every namespaced object is in cp-preflight or istio-system" "cp-preflight istio-system" "$(kubectl kustomize $CPF | yq -r 'select(.kind != "Namespace") | .metadata.namespace' | grep -v '^---$' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+CPV=$CPD/install/environments/in-cluster/values.yaml
+eq  "CP telemetryStore is the ES service, not the front envoy" "elasticsearch.datastores.svc.cluster.local:9200" "$(yq -r '.spec.telemetryStore.elastic.host + ":" + (.spec.telemetryStore.elastic.port | tostring)' $CPV)"
+no  "CP values have no secrets: key"                yq -e '.secrets' $CPV
+eq  "ES in the CP values and in the CP check are the same service" "$(yq -r '.spec.telemetryStore.elastic.host' $CPV)" "$(yq -r '.data.ES_URL' $CPF/config.yaml | sed 's#http://##; s#:9200##')"
 
 echo
 if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; exit 0; fi

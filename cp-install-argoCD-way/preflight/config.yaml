@@ -1,0 +1,16 @@
+# Settings of the CP preflight. No credentials here: the admin password comes from Vault KV through ESO (externalsecret.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cp-preflight-config
+  namespace: cp-preflight
+data:
+  CLUSTER_NAME: "cluster108"                          # the name of the cluster in TSB (lowercase letters, digits, '-')
+  TSB_ORG: "tetrate"
+  TSB_ADDR: "envoy.tsb.svc.cluster.local:8443"        # front envoy of the MP
+  TSB_ADMIN_USER: "admin"
+  VAULT_ADDR: "http://172.18.0.4:8200"                # public certificate of Y (the front envoy chain is verified against it)
+  TARGET_NAMESPACE: "istio-system"
+  TARGET_SECRET: "cluster-service-account"
+  ES_URL: "http://elasticsearch.datastores.svc.cluster.local:9200"   # telemetryStore of the CP (install/environments/in-cluster/values.yaml)
+  ES_EXTERNALSECRET: "elastic-credentials"                           # must be synced in TARGET_NAMESPACE before the CP starts

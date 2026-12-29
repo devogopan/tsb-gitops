@@ -9,6 +9,6 @@ resources:
 # one script for the CronJob and for the Job that runs at every sync
 configMapGenerator:
   - name: mp-postflight-script
-    namespace: postflight
+    namespace: mp-postflight
     files:
       - postflight.sh

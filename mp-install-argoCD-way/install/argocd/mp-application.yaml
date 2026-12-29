@@ -1,7 +1,7 @@
 # The Management Plane. Apply by hand when you are satisfied with the preflight, then sync by hand:
 #   kubectl -n argocd apply -f mp-install-argoCD-way/install/argocd/mp-application.yaml
 #   argocd app sync mp
-# It is NOT part of mp-install-root and has NO automated sync: nothing is installed until you run the sync.
+# It is NOT part of prereqs-root and has NO automated sync: nothing is installed until you run the sync.
 # Sync waves inside: CRD -5, operator 0, ManagementPlane CR 10. (The Secrets are made earlier by the Application mp-secrets.)
 #
 # THE VERSION: the path. To upgrade, change 1.14.3005 to 1.14.3020 (it must be rendered: ./render.sh, ./test.sh), push, apply this file again

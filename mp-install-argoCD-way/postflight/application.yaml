@@ -2,9 +2,9 @@
 #   kubectl -n argocd apply -f mp-install-argoCD-way/postflight/application.yaml
 # It stays: a CronJob runs the check every hour (postflight.sh). A sync of this Application runs it again at once:
 #   argocd app sync mp-postflight
-# Read the result:  kubectl -n postflight logs job/mp-postflight-now      (last sync)
-#                   kubectl -n postflight get jobs                        (hourly runs, the last 3 successful and 5 failed)
-#                   kubectl -n postflight get cm mp-postflight-last -o yaml
+# Read the result:  kubectl -n mp-postflight logs job/mp-postflight-now      (last sync)
+#                   kubectl -n mp-postflight get jobs                        (hourly runs, the last 3 successful and 5 failed)
+#                   kubectl -n mp-postflight get cm mp-postflight-last -o yaml
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -18,7 +18,7 @@ spec:
     path: mp-install-argoCD-way/postflight
   destination:
     server: https://kubernetes.default.svc
-    namespace: postflight
+    namespace: mp-postflight
   syncPolicy:
     automated:
       prune: false

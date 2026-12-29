@@ -1,0 +1,8 @@
+# The Secret cluster-service-account goes here. The namespace must exist before the Role below, so wave -1.
+# The CP install uses the same namespace later.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: istio-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"

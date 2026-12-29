@@ -99,8 +99,8 @@ NF="$(wc -l < "$D/fail" | tr -d ' ')"; NW="$(wc -l < "$D/warn" | tr -d ' ')"
 if [ "$NF" = 0 ]; then RESULT=pass; else RESULT=fail; fi
 echo "RESULT: $RESULT ($NF failures, $NW warnings)"
 CM=mp-postflight-last
-kubectl -n postflight get configmap "$CM" >/dev/null 2>&1 || kubectl -n postflight create configmap "$CM" >/dev/null 2>&1
-kubectl -n postflight patch configmap "$CM" --type merge -p "$(jq -nc \
+kubectl -n mp-postflight get configmap "$CM" >/dev/null 2>&1 || kubectl -n mp-postflight create configmap "$CM" >/dev/null 2>&1
+kubectl -n mp-postflight patch configmap "$CM" --type merge -p "$(jq -nc \
   --arg r "$RESULT" --arg f "$(join < "$D/fail")" --arg w "$(join < "$D/warn")" \
   --arg v "$EXPECTED_VERSION" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{data: {result: $r, failures: $f, warnings: $w, expectedVersion: $v, completedAt: $t}}')" >/dev/null 2>&1
