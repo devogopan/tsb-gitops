@@ -1,4 +1,4 @@
-# Control Plane values for in-cluster (not rendered yet). Kept by hand. Same layout as the controlplane chart: spec is the ControlPlane CR spec.
+# Control Plane values for in-cluster. Kept by hand. ./render.sh turns them into manifests/ (see INSTALL-CP.md). Same layout as the controlplane chart: spec is the ControlPlane CR spec.
 # Starting point: GET /v2/organizations/tetrate/clusters/<name>?includeInstallTemplate=true gives .installTemplate.helm.spec (it makes a new key
 # for the cluster service account every time, so fetch it once). Take only "spec", never "secrets".
 #
@@ -17,6 +17,8 @@
 #   - revision names are unique across all boundaries (lowercase letters, digits, '-', at most 56). "tsbVersion" empty = this TSB version.
 #   - CNI.revision must be a revision in isolationBoundaries.
 #   - ONE overlays entry per object: all patches for one object go under one entry (only the last entry for an object is applied).
+image:
+  registry: localhost:5000       # the operator image (the chart's default is containers.dl.tetrate.io)
 operator:
   deployment:
     env:

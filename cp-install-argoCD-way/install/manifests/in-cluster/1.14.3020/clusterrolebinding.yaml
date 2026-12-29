@@ -1,0 +1,22 @@
+---
+# Source: controlplane/templates/clusterrolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    platform.tsb.tetrate.io/application: tsb-operator-controlplane
+    platform.tsb.tetrate.io/component: tsb-operator
+    platform.tsb.tetrate.io/plane: control
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/instance: "cp"
+    app.kubernetes.io/version: "1.14.3020"
+    helm.sh/chart: "controlplane-1.14.3020"
+  name: tsb-operator-control-plane-istio-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tsb-operator-control-plane-istio-system
+subjects:
+- kind: ServiceAccount
+  name: tsb-operator-control-plane
+  namespace: 'istio-system'

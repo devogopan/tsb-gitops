@@ -1,23 +1,40 @@
-# CP values
+# Install the CP (TSB 1.14.3005)
 
 Cluster: `in-cluster` (this is the MP cluster, CP will be on the same cluster)
 
-What is in `install/`: only the CP values, `environments/in-cluster/values.yaml`. They are kept by hand (no render).
-The CP preflight (`../PREFLIGHT-CP.md`) makes the Secrets, so no Secret and no secret value is in this file.
+The Control Plane in the namespace `istio-system`, installed by Argo CD from rendered YAML in Git. Same flow as the MP (`../../mp-install-argoCD-way/install/INSTALL-MP.md`):
+render and test by hand, the CP preflight, then a manual sync.
+Everything runs from `tsb-gitops/cp-install-argoCD-way/install/` unless a path says otherwise.
 
-## Where the values come from
+## What is in this folder
 
-Start from what the MP gives:
+| Path | What |
+|---|---|
+| `environments/<env>/values.yaml` | the CP values of a cluster, kept by hand. One folder per cluster. The cluster name is in the folder name |
+| `versions.yaml` | the versions that are rendered (1.14.3005 install, 1.14.3020 upgrade), and the customizations per version (none) |
+| `render.sh` | flattens the `controlplane` chart into `manifests/` and `values/` for every environment and version |
+| `values/<env>/<version>.yaml` | generated: the environment values plus the customizations of the version |
+| `manifests/<env>/<version>/` | generated, committed: the CRD, the operator, the ControlPlane CR (9 files). No Secret |
+| `test.sh` | local tests, no cluster needed. `--quick` skips the chart download |
+| `apply-customization.sh` | applies one customization file (same script as the MP) |
+| `argocd/appproject.yaml` | the AppProject `cp-install` (only `istio-system`, the CRD and the two RBAC cluster kinds) |
+| `argocd/cp-application.yaml` | the Application `cp` (manual sync) |
+
+## 1. The values
+
+`environments/in-cluster/values.yaml` is the `spec` of the ControlPlane CR plus the operator settings (`image`, `operator`). No secrets.
+The CP preflight makes the Secrets (`mp-certs`, `es-certs`, `cluster-service-account`, `elastic-credentials`), so `secrets:` is not in the values.
+`render.sh` and `test.sh` refuse a `secrets:` block.
+
+To start from what the MP gives (it makes a new key for the cluster's service account every time, so fetch it once):
 
 ```bash
 curl -sk -u admin:<password> "https://<envoy>:8443/v2/organizations/tetrate/clusters/<name>?includeInstallTemplate=true" | jq '.installTemplate.helm.spec'
 ```
 
-This makes a new key for the cluster's service account every time, so fetch it once. Use only `spec` (never `secrets`), then change:
-`telemetryStore.elastic` (the Elasticsearch service instead of the front envoy), `hub`, and the customizations below.
-The `spec` of the chart values is the `spec` of the ControlPlane CR.
+Use only `spec` (never `secrets`), then change `telemetryStore.elastic` (the Elasticsearch service instead of the front envoy), `hub` and the customizations.
 
-## Customizations
+### Customizations
 
 What the customer changes by hand in the ControlPlane CR goes in this file, so it is in Git.
 Reference: <https://docs.tetrate.io/service-bridge/operations/kube-customization>.
@@ -32,7 +49,7 @@ Reference: <https://docs.tetrate.io/service-bridge/operations/kube-customization
 
 Examples are in the file (sidecar resources, privileged CNI).
 
-Rules the operator applies, and `../../mp-install-argoCD-way/install/test.sh` checks (section 9):
+Rules the operator applies, and `test.sh` checks (section 6):
 
 - `isolationBoundaries` must hold the boundary `global` with the revision `default`. `default` cannot be in another boundary.
 - Revision names are unique across all boundaries (lowercase letters, digits and `-`, at most 56 characters).
@@ -42,8 +59,99 @@ Rules the operator applies, and `../../mp-install-argoCD-way/install/test.sh` ch
 
 Each extra revision runs its own istiod, and the CNI is a DaemonSet. On the single lab node this adds load.
 
-## Check
+## 2. Render and test (by hand)
 
 ```bash
-cd mp-install-argoCD-way/install && ./test.sh --quick      # section 9
+./render.sh --all          # every environment and version into manifests/ and values/
+./test.sh                  # needs network (it renders again and compares). ./test.sh --quick: committed files only
+git diff                   # read what changed
 ```
+
+Commit and push the result. `./render.sh --check` shows a stale render without changing anything.
+To add a version: add it to `versions.yaml`, run `./render.sh --all`, commit.
+To add a cluster: copy `environments/in-cluster/` to `environments/<name>/` and change the values (cluster name, host, hub).
+
+## 3. Before the sync
+
+```bash
+argocd app list                                                        # cp-preflight Healthy, the MP Applications Healthy
+kubectl -n cp-preflight get cm cp-preflight-last -o yaml | yq '.data'  # result: pass
+kubectl -n istio-system get secret                                     # mp-certs, cluster-service-account, elastic-credentials (es-certs if ES_TLS)
+```
+
+The CP preflight is the gate (`../PREFLIGHT-CP.md`). Nothing of the CP is installed yet. The cluster name in `values.yaml` (`managementPlane.clusterName`)
+must be the `CLUSTER_NAME` of the preflight (`test.sh` checks).
+
+## 4. Install (manual sync)
+
+From `tsb-gitops/`:
+
+```bash
+kubectl -n argocd apply -f cp-install-argoCD-way/install/argocd/appproject.yaml
+kubectl -n argocd apply -f cp-install-argoCD-way/install/argocd/cp-application.yaml
+argocd app get cp                                  # OutOfSync, nothing applied
+argocd app sync cp
+```
+
+`cp` has no automated sync. Argo CD applies, in this order: the CRD, the operator, then the ControlPlane CR (after the operator is healthy).
+
+```bash
+kubectl -n istio-system get pods -w
+kubectl -n istio-system get controlplane controlplane -o yaml | yq '.status'
+```
+
+The status holds `phase`, `components`, `managementPlaneConnection` and `telemetryStoreConnection`. Wait until the phase is `INSTALLED`.
+The cluster must show as connected in TSB:
+
+```bash
+curl -sk -u admin:<password> https://<envoy>:8443/v2/organizations/tetrate/clusters/<name> | jq '.state'
+```
+
+## 5. If it does not come up
+
+| What you see | Look at |
+|---|---|
+| `cp` stays OutOfSync | it is manual: `argocd app sync cp` |
+| `cp` rejected by the project | the AppProject `cp-install` was not applied (section 4) |
+| Operator Pending or ImagePullBackOff | the image is missing in the registry: `kubectl -n istio-system describe pod`, then the check of the MP preflight (image lists) |
+| CR rejected by the webhook | the message names the field. The isolation boundary and CNI rules above are the usual cause: `kubectl -n istio-system describe controlplane` |
+| Pods wait for a Secret | one of the four Secrets is missing: `kubectl -n istio-system get secret`, then `../PREFLIGHT-CP.md` |
+| `managementPlaneConnection` not connected | the host, port and `mp-certs` (does it hold R), the key in `cluster-service-account`, the front envoy |
+| `telemetryStoreConnection` not connected | `elastic-credentials` and the Elasticsearch service address in the values |
+| Pod Pending (anti-affinity or CPU) | one node: lower replicas in the values, or remove the extra revision and the CNI while testing |
+| `cp` OutOfSync only on `ControlPlane` | the operator changed a field of the CR. `argocd app diff cp` shows which one |
+
+## 6. Upgrade to 1.14.3020
+
+Both versions are rendered already.
+
+1. In `argocd/cp-application.yaml` change the version in the path:
+
+   ```yaml
+   path: cp-install-argoCD-way/install/manifests/in-cluster/1.14.3020
+   ```
+
+2. Run `./test.sh --quick`, commit and push. Then apply the file and sync by hand (from `tsb-gitops/`):
+
+   ```bash
+   kubectl -n argocd apply -f cp-install-argoCD-way/install/argocd/cp-application.yaml
+   argocd app diff cp                               # only the operator image and the chart label change
+   argocd app sync cp
+   kubectl -n istio-system get pods -w
+   ```
+
+The MP is upgraded first (`../../mp-install-argoCD-way/install/INSTALL-MP.md`, section 7). Rollback is the same change in the other direction.
+
+## 7. Remove the CP and start again
+
+Only if you want to start again. Nothing here is rehearsed on the lab.
+
+```bash
+kubectl -n istio-system delete controlplane controlplane     # the operator removes the components. Wait for the pods to go
+argocd app delete cp                                         # no cascade: the operator and its RBAC stay, remove them next
+kubectl delete -f manifests/in-cluster/1.14.3005/ --ignore-not-found     # exactly what was rendered: operator, RBAC, the CRD
+```
+
+Check what the operator left (`kubectl get crd | grep -E 'tetrate|istio'`) before you delete more.
+Then reset the CP preflight (`../PREFLIGHT-CP.md`, section 4): it removes the Secrets, the Application `cp-preflight` and the cluster in TSB, so the next run starts clean.
+The AppProject `cp-install` can stay.

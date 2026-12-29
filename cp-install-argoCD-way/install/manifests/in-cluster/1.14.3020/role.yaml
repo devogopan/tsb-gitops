@@ -1,0 +1,75 @@
+---
+# Source: controlplane/templates/role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    platform.tsb.tetrate.io/application: tsb-operator-controlplane
+    platform.tsb.tetrate.io/component: tsb-operator
+    platform.tsb.tetrate.io/plane: control
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/instance: "cp"
+    app.kubernetes.io/version: "1.14.3020"
+    helm.sh/chart: "controlplane-1.14.3020"
+  name: tsb-operator-control-plane-namespaced
+  namespace: 'istio-system'
+rules:
+
+- apiGroups:
+  - apps
+  - extensions
+  - batch
+  resources:
+  - daemonsets
+  - deployments
+  - deployments/finalizers
+  - deployments/scale
+  - ingresses
+  - replicasets
+  - statefulsets
+  - cronjobs
+  - jobs
+  verbs:
+  - '*'
+- apiGroups:
+  - autoscaling
+  resources:
+  - horizontalpodautoscalers
+  verbs:
+  - '*'
+- apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - '*'
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - '*'
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  - endpoints
+  - events
+  - pods
+  - pods/log
+  - persistentvolumeclaims
+  - secrets
+  - secrets/finalizers
+  - services
+  - serviceaccounts
+  verbs:
+  - '*'
+
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - get
+  - create
+  - update

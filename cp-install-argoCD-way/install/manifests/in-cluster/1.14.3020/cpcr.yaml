@@ -1,0 +1,50 @@
+---
+# Source: controlplane/templates/cpcr.yaml
+apiVersion: install.tetrate.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane
+  namespace: istio-system
+  labels:
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/instance: "cp"
+    app.kubernetes.io/version: "1.14.3020"
+    helm.sh/chart: "controlplane-1.14.3020"
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  components:
+    internalCertProvider:
+      certManager:
+        managed: EXTERNAL
+    istio:
+      kubeSpec:
+        CNI:
+          binaryDirectory: /opt/cni/bin
+          chained: true
+          configurationDirectory: /etc/cni/net.d
+          revision: default
+    xcp:
+      centralAuthMode: JWT
+      centralProvidedCaCert: true
+      isolationBoundaries:
+        - name: global
+          revisions:
+            - istio: {}
+              name: default
+        - name: team-a
+          revisions:
+            - istio: {}
+              name: team-a-rev
+  hub: localhost:5000
+  managementPlane:
+    clusterName: cluster108
+    host: 172.18.64.151
+    port: 8443
+    selfSigned: true
+  telemetryStore:
+    elastic:
+      host: elasticsearch.datastores.svc.cluster.local
+      port: 9200
+      protocol: http
+      version: 7

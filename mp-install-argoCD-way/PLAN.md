@@ -35,7 +35,7 @@ Note: Y for `tsb-certs` is a separate Vault mount (`pki_tsb_certs`), and X for t
 ```
 README.md, SETUP.md, PREFLIGHT.md, PLAN.md
 preflight/                 the single check Job (check/), image-sync (image-sync/, own namespace), prereqs (prereqs/): the child Applications in sync waves (incl. mp-secrets)
-../cp-install-argoCD-way/   the Control Plane (own folder): preflight/ (cp-preflight: checks, cluster registration and key, ES login), install/environments (CP values). See Phase 5
+../cp-install-argoCD-way/   the Control Plane (own folder): preflight/ (cp-preflight: the Secrets mp-certs, es-certs, cluster-service-account, the ES login), install/ (values, render.sh, test.sh, manifests, argocd/ with the Application cp). See Phase 5
 install/                   everything for the MP install
   INSTALL-MP.md            the steps
   environments/<env>/      values.yaml   (no secrets)
@@ -117,9 +117,9 @@ Render and test are manual. The preflight is automatic. The sync of the MP is ma
 
 ### Phase 5. Control plane (same cluster, `in-cluster`)
 1. **CP preflight Job (`../cp-install-argoCD-way/preflight/`, Application `cp-preflight`, namespace `cp-preflight`).** Runs after the MP is up and before the CP sync. It calls the TSB API server (front envoy), registers the cluster and creates the cluster service account, keeps the key only in memory, and writes it as a Secret in the `istio-system` namespace. The key is never written to Git, to a ConfigMap, to Vault or to the Job log. The Job needs the TSB admin credential (from the `admin-credentials` Secret that ESO created) and trusts R to reach the API. If the Secret already exists, the Job does not create a second key (safe to re-run), unless asked to rotate. Same Job is used for CP-2 later, with another cluster name.
-2. `secrets.tsb.cacert` = R (because `tsb-certs` now chains to R).
+2. `mp-certs` = R (because `tsb-certs` now chains to R): the CP preflight takes R from the Vault CA chain at run time and checks its fingerprint pin. `secrets` is not set in the CP values.
 3. `centralProvidedCaCert: true` from day one, so the Istio CA comes from Vault X through TSB. Since this is a fresh install and no workloads exist, the multi-root migration steps (ISTIO_MULTIROOT_MESH, restart wave, staging both roots) are not needed.
-4. Application `cp`, manual sync, same waves idea (operator first, CR next).
+4. Application `cp` (AppProject `cp-install`), manual sync, same waves idea (operator first, CR next). Render and test are manual, as for the MP (`../cp-install-argoCD-way/install/INSTALL-CP.md`).
 5. Expected: cluster connected in XCP (`kubectl get clusters.xcp.tetrate.io -A`), `cacerts` present and issued by cert-manager.
 
 ### Phase 6. Postflight

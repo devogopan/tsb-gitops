@@ -1,0 +1,22 @@
+# The AppProject of the Control Plane Application (cp). Apply by hand once:
+#   kubectl -n argocd apply -f cp-install-argoCD-way/install/argocd/appproject.yaml
+# The CP chart has a cluster-scoped CRD, ClusterRole and ClusterRoleBinding, which the tsb project does not allow.
+# Only istio-system, only this repository.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: cp-install
+  namespace: argocd
+spec:
+  description: Control Plane install (operator and ControlPlane CR)
+  sourceRepos:
+    - git@github.com:devogopan/tsb-gitops.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: istio-system
+  clusterResourceWhitelist:
+    - {group: apiextensions.k8s.io, kind: CustomResourceDefinition}
+    - {group: rbac.authorization.k8s.io, kind: ClusterRole}
+    - {group: rbac.authorization.k8s.io, kind: ClusterRoleBinding}
+  namespaceResourceWhitelist:
+    - {group: "*", kind: "*"}

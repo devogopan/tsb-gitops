@@ -1,0 +1,34 @@
+# The Control Plane. Apply by hand after the CP preflight passed (../PREFLIGHT-CP.md), then sync by hand:
+#   kubectl -n argocd apply -f cp-install-argoCD-way/install/argocd/cp-application.yaml
+#   argocd app sync cp
+# It has NO automated sync: nothing is installed until you run the sync.
+# Sync waves inside: CRD -5, operator 0, ControlPlane CR 10. (The Secrets mp-certs, es-certs, cluster-service-account and elastic-credentials
+# are made earlier by the Application cp-preflight.)
+#
+# THE VERSION: the path. To upgrade, change 1.14.3005 to 1.14.3020 (it must be rendered: ./render.sh, ./test.sh), push, apply this file again
+# if it changed, then sync by hand. No finalizer: deleting this Application must leave the CP running.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cp
+  namespace: argocd
+spec:
+  project: cp-install
+  source:
+    repoURL: git@github.com:devogopan/tsb-gitops.git
+    targetRevision: main
+    path: cp-install-argoCD-way/install/manifests/in-cluster/1.14.3005
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: istio-system
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 3
+      backoff: {duration: 30s, factor: 2, maxDuration: 5m}
+  ignoreDifferences:
+    - group: install.tetrate.io
+      kind: ControlPlane
+      jsonPointers:
+        - /status

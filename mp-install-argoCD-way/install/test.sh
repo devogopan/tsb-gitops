@@ -14,7 +14,6 @@
 #   4 versions    both versions render, install and upgrade CRs are the same except the labels
 #   5 selector    the mp Application points to a rendered version and its second path exists
 #   6 guards      the safety stops work: a Secret in values, a stale render, a bad customization file   [full only]
-#   9 cp-preflight the CP preflight (../../cp-install-argoCD-way): Job script, RBAC, ExternalSecrets, Application, CP values
 #   8 postflight the hourly check of the running MP: script, CronJob, read-only RBAC, expected version
 #   7 security    no Job can read a Secret or mint a token, credentials are hooks the Jobs delete, the store is restricted,
 #                 and (full only) the ExternalSecret templates produce the same Secrets as the chart, with fake values
@@ -281,69 +280,6 @@ eq  "no write verb in the tsb Role (read-only)"     "0" "$(yq -r 'select(.kind =
 no  "no permission to create service account tokens" grep -q 'serviceaccounts/token' $PF/rbac.yaml
 no  "the script never reads a Secret"               grep -Eq 'get secret|get secrets' $PF/postflight.sh
 no  "the script never asks for a token"             grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $PF/postflight.sh
-
-# ---------------------------------------------------------------------------------------------------------------------
-section "9 cp-preflight"
-CPD=../../cp-install-argoCD-way
-CPF=$CPD/preflight
-CPS=$(mktemp -d)
-yes "cp-preflight kustomization renders"            sh -c "kubectl kustomize $CPF >/dev/null"
-yq 'select(.kind == "Job") | .spec.template.spec.containers[0].args[0]' $CPF/job.yaml > "$CPS/job.sh"
-yes "cp-preflight script has valid shell syntax"    sh -n "$CPS/job.sh"
-rm -rf "$CPS"
-eq  "cp-preflight Application reads the cp-install preflight folder" "cp-install-argoCD-way/preflight" "$(yq -r '.spec.source.path' $CPF/application.yaml)"
-eq  "cp-preflight Application has no automated sync (it changes TSB)" "null" "$(yq '.spec.syncPolicy.automated' $CPF/application.yaml)"
-eq  "the only verb on Secrets is create"            "create" "$(yq -r 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select(.resources[] == "secrets") | .verbs[]' $CPF/rbac.yaml | grep -v '^---$' | sort -u | tr '\n' ' ' | sed 's/ $//')"
-eq  "the Secret create Role is in the CP namespace only" "istio-system" "$(yq -r 'select(.kind == "Role") | select(.rules[].resources[] == "secrets") | .metadata.namespace' $CPF/rbac.yaml | grep -v '^---$' | sort -u)"
-no  "no ClusterRole in cp-preflight"                grep -q '^kind: ClusterRole' $CPF/rbac.yaml
-no  "no permission to create service account tokens" grep -q 'serviceaccounts/token' $CPF/rbac.yaml
-no  "the script never reads a Secret"               grep -Eq 'get secret|get secrets|-o jsonpath=.\{\.data' $CPF/job.yaml
-no  "the script never asks for a token"             grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $CPF/job.yaml
-no  "the script never prints the key or the password" grep -Eq 'echo[^|;]*(\$BODY|\$OUT|privateKey|TSB_ADMIN_PASSWORD)' $CPF/job.yaml
-no  "the script writes no key to a file"            grep -Eq '>[[:space:]]*"?\$D/(body|key|sa)' $CPF/job.yaml
-yes "the Job deletes its ExternalSecret on exit (trap)" grep -q 'trap cleanup EXIT' $CPF/job.yaml
-eq  "the admin password ExternalSecret is a Sync hook" "Sync" "$(yq -r '.metadata.annotations["argocd.argoproj.io/hook"]' $CPF/externalsecret.yaml)"
-eq  "the Job may delete only its ExternalSecret"    "cp-admin-creds" "$(yq -r 'select(.kind == "Role" and .metadata.namespace == "cp-preflight") | .rules[] | select(.verbs[] == "delete") | .resourceNames[0]' $CPF/rbac.yaml | grep -v '^---$')"
-eq  "elastic-credentials ExternalSecret stays (not a hook)" "none" "$(yq -r '.metadata.annotations["argocd.argoproj.io/hook"] // "none"' $CPF/elastic-credentials.yaml)"
-eq  "elastic-credentials has the chart's keys"      "password username" "$(yq -r '.spec.target.template.data | keys | sort | join(" ")' $CPF/elastic-credentials.yaml)"
-eq  "every namespaced object is in cp-preflight or istio-system" "cp-preflight istio-system" "$(kubectl kustomize $CPF | yq -r 'select(.kind != "Namespace") | .metadata.namespace' | grep -v '^---$' | sort -u | tr '\n' ' ' | sed 's/ $//')"
-CPV=$CPD/install/environments/in-cluster/values.yaml
-eq  "CP telemetryStore is the ES service, not the front envoy" "elasticsearch.datastores.svc.cluster.local:9200" "$(yq -r '.spec.telemetryStore.elastic.host + ":" + (.spec.telemetryStore.elastic.port | tostring)' $CPV)"
-no  "CP values have no secrets: key"                yq -e '.secrets' $CPV
-eq  "ES in the CP values and in the CP check are the same service" "$(yq -r '.spec.telemetryStore.elastic.host' $CPV)" "$(yq -r '.data.ES_URL' $CPF/config.yaml | sed 's#http://##; s#:9200##')"
-
-# the public certificates of the CP are taken at run time: only fingerprint pins are in Git
-no  "no certificate or key file in the CP folder"   sh -c "find $CPD -type f \\( -name '*.crt' -o -name '*.pem' -o -name '*.key' \\) | grep -q ."
-no  "no private key anywhere in the CP folder"      grep -rqIE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' $CPD
-no  "the CP Job mounts no certificate volume"       grep -q 'cp-preflight-certs' $CPF/job.yaml $CPF/kustomization.yaml
-eq  "ES_TLS is set (true or false)"                 "ok" "$(yq -r '.data.ES_TLS' $CPF/config.yaml | grep -Eqx 'true|false' && echo ok)"
-eq  "MP_CA_SHA256 holds SHA-256 fingerprints (64 hex characters each)" "0" "$(yq -r '.data.MP_CA_SHA256' $CPF/config.yaml | tr ' ' '\n' | grep -Evc '^[0-9a-fA-F]{64}$')"
-eq  "ES_CA_SHA256 is empty or SHA-256 fingerprints" "0" "$(yq -r '.data.ES_CA_SHA256' $CPF/config.yaml | tr ' ' '\n' | grep -v '^$' | grep -Evc '^[0-9a-fA-F]{64}$')"
-if command -v openssl >/dev/null; then
-  # the helper functions of the Job (root from a chain, fingerprint pin) on a throw-away root and intermediate
-  CT=$(mktemp -d)
-  yq 'select(.kind == "Job") | .spec.template.spec.containers[0].args[0]' $CPF/job.yaml | sed -n '/# BEGIN cert-helpers/,/# END cert-helpers/p' | sed 's/^ *//' | grep -v '^# ' > "$CT/helpers.sh"
-  (
-    cd "$CT" || exit 1
-    openssl req -x509 -newkey rsa:2048 -nodes -keyout r.key -out r.crt -subj "/O=T/CN=Test-Root" -days 2 >/dev/null 2>&1
-    openssl req -newkey rsa:2048 -nodes -keyout y.key -out y.csr -subj "/O=T/CN=Test-Y" >/dev/null 2>&1
-    printf 'basicConstraints=CA:TRUE\n' > y.ext
-    openssl x509 -req -in y.csr -CA r.crt -CAkey r.key -CAcreateserial -out y.crt -days 1 -extfile y.ext >/dev/null 2>&1
-    cat y.crt r.crt > chain.pem
-  )
-  RES=$(cd "$CT" && . ./helpers.sh && split_pem chain.pem chain && root=$(self_signed chain) && fp=$(fingerprint "$root") && { pinned "$root" "$fp" && echo pin-ok; pinned "$root" "$(printf 'ab%.0s' $(seq 32))" || echo wrong-pin-refused; pinned "$root" "x $(echo $fp | tr a-f A-F)" && echo upper-ok; [ "$(openssl x509 -in "$root" -noout -subject | sed 's/^subject= *//')" = "$(openssl x509 -in r.crt -noout -subject | sed 's/^subject= *//')" ] && echo root-is-r; split_pem y.crt only; self_signed only || echo no-root-found; } | tr '\n' ' ')
-  eq  "Job helpers: the root is picked from a chain, the pin is checked (also upper case), a chain without a root is refused" "pin-ok wrong-pin-refused upper-ok root-is-r no-root-found " "$RES"
-  rm -rf "$CT"
-fi
-BND='.spec.components.xcp.isolationBoundaries'
-eq  "isolation boundary global has the revision default" "1" "$(yq "[$BND[] | select(.name == \"global\") | .revisions[] | select(.name == \"default\")] | length" $CPV)"
-eq  "the revision default is only in global"        "1" "$(yq "[$BND[] | .revisions[] | select(.name == \"default\")] | length" $CPV)"
-eq  "revision names are unique"                     "$(yq "[$BND[].revisions[].name] | length" $CPV)" "$(yq "[$BND[].revisions[].name] | unique | length" $CPV)"
-eq  "revision names are valid (lowercase, digits, '-', max 56)" "0" "$(yq -r "$BND[].revisions[].name" $CPV | grep -Evc '^[a-z0-9]([-a-z0-9]{0,54}[a-z0-9])?$')"
-eq  "every revision has an istio: section (required)" "0" "$(yq "[$BND[].revisions[] | select(has(\"istio\") | not)] | length" $CPV)"
-eq  "the CNI revision is one of the revisions"      "1" "$(yq "[$BND[].revisions[].name | select(. == \"$(yq -r '.spec.components.istio.kubeSpec.CNI.revision' $CPV)\")] | length" $CPV)"
-eq  "the operator has ISTIO_ISOLATION_BOUNDARIES=true" "true" "$(yq -r '.operator.deployment.env[] | select(.name == "ISTIO_ISOLATION_BOUNDARIES") | .value' $CPV)"
-eq  "at most one overlays entry per object in the values" "0" "$(yq "[$BND[].revisions[].istio.kubeSpec.overlays // [] | group_by(.name) | .[] | select(length > 1)] | length" $CPV)"
 
 echo
 if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; exit 0; fi

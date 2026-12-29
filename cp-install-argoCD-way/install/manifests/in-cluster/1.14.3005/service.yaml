@@ -1,0 +1,27 @@
+---
+# Source: controlplane/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    name: tsb-operator
+    platform.tsb.tetrate.io/application: tsb-operator-controlplane
+    platform.tsb.tetrate.io/component: tsb-operator
+    platform.tsb.tetrate.io/plane: control
+    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/instance: "cp"
+    app.kubernetes.io/version: "1.14.3005"
+    helm.sh/chart: "controlplane-1.14.3005"
+  name: tsb-operator-control-plane
+  namespace: "istio-system"
+spec:
+  type: ClusterIP
+  ports:
+    - name: http-metrics
+      port: 8383
+      targetPort: 8383
+    - name: webhook
+      port: 443
+      targetPort: 9443
+  selector:
+    name: tsb-operator

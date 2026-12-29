@@ -7,7 +7,8 @@ The Control Plane of a cluster. The MP is in `../mp-install-argoCD-way/`.
 ## Files
 - `PREFLIGHT-CP.md`: what runs before the CP (the CP preflight), how to run it and how to start again from a clean state.
 - `preflight/`: the Application `cp-preflight` (applied by hand, manual sync) with the Job that registers the cluster in TSB and makes the Secrets `mp-certs`, `es-certs` and `cluster-service-account` in `istio-system`, plus the ExternalSecret of the CP Elasticsearch login.
-- `install/`: `INSTALL-CP.md` and the CP values (`environments/in-cluster/values.yaml`, kept by hand: telemetry store, Istio CNI, isolation boundaries and revisions, overlays).
+- `install/`: everything for the CP install, like `../mp-install-argoCD-way/install/`: `INSTALL-CP.md` (the steps), the CP values (`environments/<cluster>/values.yaml`, kept by hand: telemetry store, Istio CNI, isolation boundaries and revisions, overlays),
+  `render.sh` and `test.sh`, the rendered manifests (the CRD, the operator, the ControlPlane CR), and `argocd/` (the AppProject `cp-install` and the Application `cp`, manual sync).
 - Certificates: none in Git. The Job takes the root R from Vault and the Elasticsearch CA from its TLS handshake at run time, and checks their SHA-256 fingerprints against the pins in `preflight/config.yaml`.
 
 ## Needs
