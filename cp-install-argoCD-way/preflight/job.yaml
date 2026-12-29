@@ -1,13 +1,16 @@
-# CP preflight. Checks what the CP needs, then registers the cluster in TSB through the REST API and puts the cluster key in istio-system as Secret
-# cluster-service-account (keys clusterFqn and jwk, the format the controlplane chart makes from secrets.clusterServiceAccount).
+# CP preflight. Checks what the CP needs, puts the Secrets mp-certs, es-certs and cluster-service-account in istio-system (the Secrets the controlplane
+# chart would make from secrets.tsb.cacert, secrets.elasticsearch.cacert and secrets.clusterServiceAccount, which are NOT set in the CP values).
+# The cluster is registered in TSB through the REST API. cluster-service-account has the keys clusterFqn and jwk.
 #   0. Elasticsearch (telemetryStore of the CP) answers and the ExternalSecret elastic-credentials in istio-system is synced. Else stop
-#   1. Secret exists already          -> nothing to do (to make a new key: delete the Secret and sync again)
-#   2. the front envoy chain verifies against the public certificate of Y (the admin password is not sent otherwise)
-#   3. admin login, GET the cluster   -> 401 stop. 404: POST /clusters (TSB makes the cluster, its service account and key)
+#   1. Secrets mp-certs (root R) and es-certs (CA of Elasticsearch, only if ES_TLS is true), taken at run time (Vault ca_chain, the TLS
+#      handshake) and checked against the fingerprint pins of config.yaml. Y must chain to R. Each Secret is created only if missing.
+#   2. Secret cluster-service-account exists already -> nothing more to do (to make a new key: delete the Secret and sync again)
+#   3. the front envoy chain verifies against the public certificate of Y (the admin password is not sent otherwise)
+#   4. admin login, GET the cluster   -> 401 stop. 404: POST /clusters (TSB makes the cluster, its service account and key)
 #                                        200: POST .../serviceaccounts/auto-cluster-<name>/keys (a new key)
-#   4. the private key goes through a pipe into "kubectl create" in istio-system. It is never written to a file, never in
+#   5. the private key goes through a pipe into "kubectl create" in istio-system. It is never written to a file, never in
 #      a command line and never printed. Nothing is written to Git or Vault.
-#   5. the service account must have the admin role in the organization (WARN if not seen in the policy)
+#   6. the service account must have the admin role in the organization (WARN if not seen in the policy)
 # SECURITY: the admin password is an ExternalSecret hook, deleted by this Job at the end. This Job cannot read Secrets.
 apiVersion: batch/v1
 kind: Job
@@ -83,27 +86,90 @@ spec:
               if [ "$ESR" = True ]; then pass "externalsecret $TARGET_NAMESPACE/$ES_EXTERNALSECRET is synced"; else fail "externalsecret $TARGET_NAMESPACE/$ES_EXTERNALSECRET is not synced (status '${ESR:-missing}')"; fi
               [ ! -s "$D/fail" ] || exit 1      # nothing is changed in TSB while a prerequisite is missing
 
-              # 1. already there?  A server dry run of "create" tells it without reading the Secret.
-              if kubectl -n "$TARGET_NAMESPACE" create secret generic "$TARGET_SECRET" --dry-run=server --from-literal=k=v -o name >/dev/null 2>"$D/err"; then
-                :
-              elif grep -q AlreadyExists "$D/err"; then
-                pass "secret $TARGET_NAMESPACE/$TARGET_SECRET exists already. Nothing to do (delete it to make a new key)"
-                exit 0
+              # 1. the public certificates the CP trusts, taken at run time. Nothing certificate-like is stored in Git, except a fingerprint pin.
+              #    mp-certs = the root R, from the public CA chain of Vault (pki_tsb_certs/ca_chain). es-certs = the CA of Elasticsearch, only if it uses TLS.
+              #    A certificate is accepted only if its SHA-256 fingerprint is in the pin list of config.yaml (MP_CA_SHA256, ES_CA_SHA256).
+              #    Without a pin it is trusted as served (WARN). "exists already" is seen with a server dry run of "create", the Secret is never read.
+              # BEGIN cert-helpers (test.sh runs this block)
+              split_pem() { awk -v p="$2" '/-----BEGIN CERTIFICATE-----/{n++; f=p"."n".pem"} f{print > f} /-----END CERTIFICATE-----/{f=""}' "$1"; }
+              self_signed() {
+                for c in "$1".*.pem; do
+                  [ -e "$c" ] || continue
+                  s="$(openssl x509 -in "$c" -noout -subject 2>/dev/null | sed 's/^subject= *//')"
+                  i="$(openssl x509 -in "$c" -noout -issuer 2>/dev/null | sed 's/^issuer= *//')"
+                  if [ -n "$s" ] && [ "$s" = "$i" ]; then echo "$c"; return 0; fi
+                done
+                return 1
+              }
+              fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//; s/://g' | tr 'A-F' 'a-f'; }
+              pinned() {
+                fp="$(fingerprint "$1")"; [ -n "$fp" ] || return 1
+                for a in $2; do [ "$(echo "$a" | tr 'A-F' 'a-f' | tr -d ':')" = "$fp" ] && return 0; done
+                return 1
+              }
+              # END cert-helpers
+              secret_exists() {
+                if kubectl -n "$TARGET_NAMESPACE" create secret generic "$1" --dry-run=server --from-literal=k=v -o name >/dev/null 2>"$D/err"; then return 1
+                elif grep -q AlreadyExists "$D/err"; then return 0
+                else die "cannot create secrets in $TARGET_NAMESPACE: $(head -c 200 "$D/err" | tr '\n' ' ')"; fi
+              }
+              # check a certificate against its pin list. $1 file, $2 pins, $3 name
+              check_pin() {
+                if [ -z "$2" ]; then warn "$3 is not pinned (set its SHA-256 fingerprint in config.yaml): trusting what is served, fingerprint $(fingerprint "$1")"
+                elif pinned "$1" "$2"; then pass "$3 matches its pin ($(fingerprint "$1"))"
+                else die "$3 has fingerprint $(fingerprint "$1"), which is not in the pin list. Nothing was created"; fi
+              }
+              command -v openssl >/dev/null 2>&1 || die "openssl is missing in the image"
+              curl -s --max-time 10 "$VAULT_ADDR/v1/pki_tsb_certs/ca_chain" > "$D/chain.pem" 2>/dev/null
+              split_pem "$D/chain.pem" "$D/chain"
+              RCA="$(self_signed "$D/chain")" || die "no self-signed root in $VAULT_ADDR/v1/pki_tsb_certs/ca_chain. Vault must serve the chain with the root (set-signed with Y then R)"
+              check_pin "$RCA" "${MP_CA_SHA256:-}" "root R from Vault ($(openssl x509 -in "$RCA" -noout -subject | sed 's/^subject= *//'))"
+              curl -s --max-time 10 "$VAULT_ADDR/v1/pki_tsb_certs/ca/pem" > "$D/y.pem" 2>/dev/null
+              [ -s "$D/y.pem" ] || die "no public certificate of Y from Vault"
+              if openssl verify -CAfile "$RCA" "$D/y.pem" >/dev/null 2>&1; then
+                pass "Y (issuer of tsb-certs) chains to R: the CP will trust the front envoy"
               else
-                die "cannot create secrets in $TARGET_NAMESPACE: $(head -c 200 "$D/err" | tr '\n' ' ')"
+                die "Y does not chain to R. The CP would not trust the front envoy"
+              fi
+              if secret_exists mp-certs; then
+                pass "secret $TARGET_NAMESPACE/mp-certs exists already (to replace it: delete it and sync again)"
+              elif kubectl -n "$TARGET_NAMESPACE" create secret generic mp-certs --from-file=ca.crt="$RCA" >/dev/null 2>"$D/err"; then
+                pass "secret $TARGET_NAMESPACE/mp-certs created (ca.crt)"
+              else
+                die "creating mp-certs failed: $(head -c 200 "$D/err" | tr '\n' ' ')"
+              fi
+              if [ "$ES_TLS" = true ]; then
+                ESH="${ES_URL#*://}"; ESH="${ESH%%/*}"
+                echo | openssl s_client -connect "$ESH" -showcerts 2>/dev/null > "$D/es.txt"
+                split_pem "$D/es.txt" "$D/es"
+                ECA="$(self_signed "$D/es")" || die "Elasticsearch $ESH does not send its CA (no self-signed certificate in the TLS chain). Create the Secret es-certs by hand"
+                check_pin "$ECA" "${ES_CA_SHA256:-}" "CA of Elasticsearch"
+                if secret_exists es-certs; then
+                  pass "secret $TARGET_NAMESPACE/es-certs exists already"
+                elif kubectl -n "$TARGET_NAMESPACE" create secret generic es-certs --from-file=ca.crt="$ECA" >/dev/null 2>"$D/err"; then
+                  pass "secret $TARGET_NAMESPACE/es-certs created (ca.crt)"
+                else
+                  die "creating es-certs failed: $(head -c 200 "$D/err" | tr '\n' ' ')"
+                fi
+              else
+                pass "es-certs not needed: Elasticsearch is plain http (ES_TLS is not true)"
+              fi
+
+              # 2. the cluster key already there?
+              if secret_exists "$TARGET_SECRET"; then
+                pass "secret $TARGET_NAMESPACE/$TARGET_SECRET exists already. Nothing more to do (delete it to make a new key)"
+                [ ! -s "$D/fail" ]; exit $?
               fi
               pass "secret $TARGET_NAMESPACE/$TARGET_SECRET does not exist yet"
 
-              # 2. the chain of the front envoy must verify before the password is sent
-              curl -s --max-time 10 "$VAULT_ADDR/v1/pki_tsb_certs/ca/pem" > "$D/y.pem" 2>/dev/null
-              if [ ! -s "$D/y.pem" ] || ! command -v openssl >/dev/null 2>&1; then die "cannot verify the front envoy (no openssl, or no public certificate of Y from Vault)"; fi
+              # 3. the chain of the front envoy must verify before the password is sent
               V="$(echo | openssl s_client -connect "$TSB_ADDR" -CAfile "$D/y.pem" -partial_chain 2>/dev/null | grep -E 'Verify return code|Verification' | head -1)"
               case "$V" in
                 *"return code: 0"*|*"Verification: OK"*) pass "front envoy $TSB_ADDR: certificate verifies against Y" ;;
                 *) die "front envoy $TSB_ADDR: certificate does not verify against Y (${V:-no answer}). The admin password was not sent" ;;
               esac
 
-              # 3. login and the cluster
+              # 4. login and the cluster
               api GET "/clusters/$CLUSTER_NAME"
               case "$CODE" in
                 401|403) die "admin login refused (HTTP $CODE)" ;;
@@ -125,7 +191,7 @@ spec:
               N="$(printf '%s' "$BODY" | jq "$KEYS | length" 2>/dev/null || echo 0)"
               [ "${N:-0}" -ge 1 ] || die "TSB answered without a private key"
 
-              # 4. key -> Secret, through a pipe
+              # 5. key -> Secret, through a pipe
               if printf '%s' "$BODY" | jq -c --arg fqn "$CLUSTER_FQN" --arg ns "$TARGET_NAMESPACE" --arg n "$TARGET_SECRET" \
                 "{apiVersion:\"v1\",kind:\"Secret\",metadata:{name:\$n,namespace:\$ns,labels:{\"app.kubernetes.io/managed-by\":\"cp-preflight\"}},type:\"Opaque\",stringData:{clusterFqn:\$fqn,jwk:($KEYS | last | .privateKey)}}" \
                 | kubectl create -f - >/dev/null 2>"$D/err"; then
@@ -135,7 +201,7 @@ spec:
               fi
               BODY=""; OUT=""
 
-              # 5. the service account needs the admin role in the organization
+              # 6. the service account needs the admin role in the organization
               api GET "/policy"
               if [ "$CODE" = 200 ] && printf '%s' "$BODY" | grep -q "serviceaccounts/$SA"; then
                 pass "service account $SA appears in the organization policy"

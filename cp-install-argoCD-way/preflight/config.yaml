@@ -14,3 +14,8 @@ data:
   TARGET_SECRET: "cluster-service-account"
   ES_URL: "http://elasticsearch.datastores.svc.cluster.local:9200"   # telemetryStore of the CP (install/environments/in-cluster/values.yaml)
   ES_EXTERNALSECRET: "elastic-credentials"                           # must be synced in TARGET_NAMESPACE before the CP starts
+  ES_TLS: "false"                                                    # "true" if Elasticsearch uses TLS: then its CA is read from the TLS handshake and Secret es-certs is made
+  # Fingerprints (SHA-256, hex) of the root R and of the CA of Elasticsearch. A list is allowed (space separated), for a rotation.
+  # Public values. openssl x509 -in R.crt -noout -fingerprint -sha256 | sed 's/^.*=//; s/://g' | tr A-F a-f
+  MP_CA_SHA256: "8072c723b671fa2358c466137bba3e7f5f536e3f5316d266d26bf67f50f08cd7"
+  ES_CA_SHA256: ""                                                   # only for ES_TLS "true"

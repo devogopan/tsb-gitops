@@ -62,6 +62,8 @@ kubectl -n datastores exec elasticsearch-0 -- curl -s -u elastic:<old> -X POST -
 kubectl -n tsb rollout restart deploy
 ```
 
+A CP in `istio-system` has its own copy (`elastic-credentials`): run the `annotate` with `-n istio-system` too, then restart the CP pods that log in to ES (`oap`).
+
 Check: pods Ready, the `oap` pod shows no 401, preflight ES lines PASS.
 
 ## 4. Tetrate API key
@@ -109,7 +111,9 @@ Keep the old issuer until every certificate it signed has expired, then delete i
 Not routine. Replacing R means every cluster must trust the new root. Plan it as a project:
 
 1. Create R2, sign new X and Y with R2.
-2. Add R2 next to R in the trust of every cluster (trust bundle).
+2. Add R2 next to R in the trust of every cluster (trust bundle). For a CP, `mp-certs` must hold both certificates during the overlap. The Job writes only the one root
+   Vault serves, so make the bundle by hand (public certificates): `kubectl -n istio-system create secret generic mp-certs --from-file=ca.crt=bundle.pem` (after deleting the old one),
+   restart the CP pods, and later move to R2 alone: put its fingerprint in `MP_CA_SHA256` in `cp-install-argoCD-way/preflight/config.yaml`, delete `mp-certs`, sync `cp-preflight`.
 3. Move to the new X and Y (section 6), then remove R.
 
 Keep `~/pki-R` off any cluster and off Vault. If `R.key` leaks, this is the emergency path.
