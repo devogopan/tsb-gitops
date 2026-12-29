@@ -14,6 +14,7 @@
 #   5 selector      the cp Application points to a rendered version
 #   6 values rules  the rules the CP operator applies to isolation boundaries, revisions, CNI and overlays
 #   7 cp-preflight  the CP preflight: Job script, RBAC, ExternalSecrets, certificates at run time, Application
+#   8 postflight    the hourly check of the running CP: script, CronJob, read-only RBAC, expected version
 set -uo pipefail
 cd "$(dirname "$0")"
 
@@ -158,6 +159,28 @@ if command -v openssl >/dev/null; then
   eq  "Job helpers: the root is picked from a chain, the pin is checked (also upper case), a chain without a root is refused" "pin-ok wrong-pin-refused upper-ok root-is-r no-root-found " "$RES"
   rm -rf "$CT"
 fi
+
+# ---------------------------------------------------------------------------------------------------------------------
+section "8 postflight"
+PF=../postflight
+cpath="$(yq -r '.spec.source.path' $CPAPP)"; cver="${cpath##*/}"
+yes "postflight script has valid shell syntax"      sh -n $PF/postflight.sh
+if command -v kubectl >/dev/null; then yes "postflight kustomization renders" sh -c "kubectl kustomize $PF >/dev/null"; fi
+eq  "postflight version is the version the cp Application installs" "$cver" "$(yq -r '.data.EXPECTED_VERSION' $PF/config.yaml)"
+eq  "CronJob runs every hour"                       "0 * * * *" "$(yq -r '.spec.schedule' $PF/cronjob.yaml)"
+eq  "CronJob does not overlap itself"               "Forbid" "$(yq -r '.spec.concurrencyPolicy' $PF/cronjob.yaml)"
+eq  "CronJob is not suspended in Git"               "null" "$(yq '.spec.suspend' $PF/cronjob.yaml)"
+eq  "CronJob and the sync Job use the same script"  "cp-postflight-script" "$(yq -r '.spec.jobTemplate.spec.template.spec.volumes[0].configMap.name' $PF/cronjob.yaml)"
+eq  "the sync Job uses the same script"             "cp-postflight-script" "$(yq -r '.spec.template.spec.volumes[0].configMap.name' $PF/job.yaml)"
+eq  "the sync Job is a Sync hook (runs at every sync)" "Sync" "$(yq -r '.metadata.annotations["argocd.argoproj.io/hook"]' $PF/job.yaml)"
+eq  "postflight Application reads the CP postflight folder" "cp-install-argoCD-way/postflight" "$(yq -r '.spec.source.path' $PF/application.yaml)"
+eq  "postflight Application syncs automatically, no prune" "false" "$(yq '.spec.syncPolicy.automated.prune' $PF/application.yaml)"
+eq  "no Role grants any verb on Secrets"            "0" "$(yq -r 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select(.resources[] == "secrets") | .verbs[]' $PF/rbac.yaml | grep -v '^---$' | wc -l | tr -d ' ')"
+eq  "no write verb in the istio-system Role (read-only)" "0" "$(yq -r 'select(.kind == "Role" and .metadata.namespace == "istio-system") | .rules[] | .verbs[]' $PF/rbac.yaml | grep -v '^---$' | grep -Ev '^(get|list)$' | wc -l | tr -d ' ')"
+eq  "OAP_DEPLOYMENT is the Deployment of the CP values overlay" "$(yq -r '.spec.components.oap.kubeSpec.overlays[0].name' $CPV)" "$(yq -r '.data.OAP_DEPLOYMENT' $PF/config.yaml)"
+no  "no permission to create service account tokens" grep -q 'serviceaccounts/token' $PF/rbac.yaml
+no  "the script never reads a Secret"               grep -Eq 'get secret|get secrets' $PF/postflight.sh
+no  "the script never asks for a token"             grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $PF/postflight.sh
 
 echo
 if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; exit 0; fi

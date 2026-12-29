@@ -1,0 +1,13 @@
+# Settings of the postflight check of the Control Plane.
+# EXPECTED_VERSION must be the version that install/argocd/cp-application.yaml installs (./test.sh checks it). Change both when you upgrade.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cp-postflight-config
+  namespace: cp-postflight
+data:
+  EXPECTED_VERSION: "1.14.3005"
+  CP_NAMESPACE: "istio-system"
+  CP_NAME: "controlplane"
+  OAP_DEPLOYMENT: "oap-deployment"                # when this Deployment is scaled to 0, a lost telemetry store connection is only a WARN
+  RESTART_WARN: "5"                               # WARN when a container restarted more than this

@@ -93,7 +93,7 @@ curl -sk -u admin:<password> -X DELETE https://<envoy>:8443/v2/organizations/tet
 ## 4. Start again from a clean state
 
 Keeps the MP, the prerequisites (`PREFLIGHT.md` of the MP), Vault, ES and the registry.
-If the CP is installed, remove it first (`install/INSTALL-CP.md`, section 7).
+If the CP is installed, remove it first (`install/INSTALL-CP.md`, section 8).
 
 ```bash
 # 1. the Application and what it installed (the hook Job and the ExternalSecret admin password are gone after a run)

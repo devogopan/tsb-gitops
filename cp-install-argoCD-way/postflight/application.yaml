@@ -1,0 +1,34 @@
+# The postflight check of the Control Plane. Apply by hand once, after the CP is installed:
+#   kubectl -n argocd apply -f cp-install-argoCD-way/postflight/application.yaml
+# It stays: a CronJob runs the check every hour (postflight.sh). A sync of this Application runs it again at once:
+#   argocd app sync cp-postflight
+# Read the result:  kubectl -n cp-postflight logs job/cp-postflight-now      (last sync)
+#                   kubectl -n cp-postflight get jobs                        (hourly runs, the last 3 successful and 5 failed)
+#                   kubectl -n cp-postflight get cm cp-postflight-last -o yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cp-postflight
+  namespace: argocd
+spec:
+  project: tsb
+  source:
+    repoURL: git@github.com:devogopan/tsb-gitops.git
+    targetRevision: main
+    path: cp-install-argoCD-way/postflight
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cp-postflight
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: false
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true
+  ignoreDifferences:
+    # suspending the CronJob by hand must not show the Application as OutOfSync
+    - group: batch
+      kind: CronJob
+      jsonPointers:
+        - /spec/suspend

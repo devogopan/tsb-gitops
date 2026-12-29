@@ -107,7 +107,28 @@ The cluster must show as connected in TSB:
 curl -sk -u admin:<password> https://<envoy>:8443/v2/organizations/tetrate/clusters/<name> | jq '.state'
 ```
 
-## 5. If it does not come up
+## 5. Keep checking (postflight)
+
+After the CP is installed, apply the postflight Application once. It stays, and checks the CP every hour:
+
+```bash
+kubectl -n argocd apply -f cp-install-argoCD-way/postflight/application.yaml          # from tsb-gitops/
+```
+
+| When | How |
+|---|---|
+| Every hour | a CronJob (`cp-postflight` in namespace `cp-postflight`) runs the check |
+| Right now | `argocd app sync cp-postflight` (a hook Job runs the same script) |
+| Result | `kubectl -n cp-postflight logs job/cp-postflight-now`, `kubectl -n cp-postflight get cm cp-postflight-last -o yaml` |
+| Pause it | `kubectl -n cp-postflight patch cronjob cp-postflight -p '{"spec":{"suspend":true}}'` (set `false` to resume) |
+
+What it checks (read-only, no Secret is read): the ControlPlane phase, components and version (`EXPECTED_VERSION` in `postflight/config.yaml`,
+the same as the `cp` Application), the connection to the Management Plane, the connection to the telemetry store, Deployments and pods in `istio-system`, the ExternalSecrets.
+A FAIL fails the Job. `./test.sh` checks that `EXPECTED_VERSION` is the version in `argocd/cp-application.yaml`: change both on an upgrade.
+
+With OAP scaled to 0 (lab), the component status of OAP makes the postflight FAIL. A lost telemetry store connection is only a WARN then.
+
+## 6. If it does not come up
 
 | What you see | Look at |
 |---|---|
@@ -121,7 +142,7 @@ curl -sk -u admin:<password> https://<envoy>:8443/v2/organizations/tetrate/clust
 | Pod Pending (anti-affinity or CPU) | one node: lower replicas in the values, or remove the extra revision and the CNI while testing |
 | `cp` OutOfSync only on `ControlPlane` | the operator changed a field of the CR. `argocd app diff cp` shows which one |
 
-## 6. Upgrade to 1.14.3020
+## 7. Upgrade to 1.14.3020
 
 Both versions are rendered already.
 
@@ -131,7 +152,7 @@ Both versions are rendered already.
    path: cp-install-argoCD-way/install/manifests/in-cluster/1.14.3020
    ```
 
-2. Run `./test.sh --quick`, commit and push. Then apply the file and sync by hand (from `tsb-gitops/`):
+2. Set `EXPECTED_VERSION` in `../postflight/config.yaml` to the same version. Run `./test.sh --quick`, commit and push. Then apply the file and sync by hand (from `tsb-gitops/`):
 
    ```bash
    kubectl -n argocd apply -f cp-install-argoCD-way/install/argocd/cp-application.yaml
@@ -142,7 +163,7 @@ Both versions are rendered already.
 
 The MP is upgraded first (`../../mp-install-argoCD-way/install/INSTALL-MP.md`, section 7). Rollback is the same change in the other direction.
 
-## 7. Remove the CP and start again
+## 8. Remove the CP and start again
 
 Only if you want to start again. Nothing here is rehearsed on the lab.
 
@@ -151,6 +172,8 @@ kubectl -n istio-system delete controlplane controlplane     # the operator remo
 argocd app delete cp                                         # no cascade: the operator and its RBAC stay, remove them next
 kubectl delete -f manifests/in-cluster/1.14.3005/ --ignore-not-found     # exactly what was rendered: operator, RBAC, the CRD
 ```
+
+Also remove the postflight: `argocd app delete cp-postflight --cascade -y`, then `kubectl delete ns cp-postflight`.
 
 Check what the operator left (`kubectl get crd | grep -E 'tetrate|istio'`) before you delete more.
 Then reset the CP preflight (`../PREFLIGHT-CP.md`, section 4): it removes the Secrets, the Application `cp-preflight` and the cluster in TSB, so the next run starts clean.

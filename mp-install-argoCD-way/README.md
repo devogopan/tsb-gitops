@@ -23,7 +23,7 @@ The MP and the CP can run in the same cluster, so every name says which one it b
 | What | MP | CP | Shared |
 |---|---|---|---|
 | Namespace (preflight) | `mp-preflight` | `cp-preflight` | `image-sync`, `cert-manager`, `external-secrets` |
-| Namespace (postflight) | `mp-postflight` | `cp-postflight` (later) | |
+| Namespace (postflight) | `mp-postflight` | `cp-postflight` | |
 | Namespace (the product) | `tsb` | `istio-system` | |
-| Applications | `mp-secrets`, `mp-preflight`, `mp`, `mp-postflight` | `cp-preflight`, `cp` | `prereqs-root`, `cert-manager`, `external-secrets`, `pki`, `prereqs-image-sync` |
+| Applications | `mp-secrets`, `mp-preflight`, `mp`, `mp-postflight` | `cp-preflight`, `cp`, `cp-postflight` | `prereqs-root`, `cert-manager`, `external-secrets`, `pki`, `prereqs-image-sync` |
 | AppProject | `mp-install-prereqs` (the shared Applications and `mp`) | `cp-install` (`cp`) | |
