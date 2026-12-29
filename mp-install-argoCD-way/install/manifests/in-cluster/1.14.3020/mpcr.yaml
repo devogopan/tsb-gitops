@@ -131,6 +131,13 @@ spec:
               maxSurge: 0
               maxUnavailable: 1
             type: RollingUpdate
+        overlays:
+          - apiVersion: apps/v1
+            kind: Deployment
+            name: oap
+            patches:
+              - path: spec.replicas
+                value: 0
       retentionPeriodDays: 2
       storageIndexMergingEnabled: true
       storageSpecificIndexSettings:

@@ -39,6 +39,19 @@ spec:
       protocol: http                  # for a TLS Elasticsearch: https, selfSigned as needed, and ES_TLS "true" in preflight/config.yaml
       version: 7
   components:
+    # Lab: OAP is switched off (replicas 0) because it uses too much CPU on one node. The Deployment is named "oap-deployment".
+    # The ControlPlane status will show it as not ready. Remove this block to run OAP again.
+    oap:
+      kubeSpec:
+        deployment:
+          replicaCount: 1
+        overlays:
+          - apiVersion: apps/v1
+            kind: Deployment
+            name: oap-deployment
+            patches:
+              - path: spec.replicas
+                value: 0
     xcp:
       centralAuthMode: JWT
       centralProvidedCaCert: true

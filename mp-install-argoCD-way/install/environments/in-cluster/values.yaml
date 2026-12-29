@@ -97,6 +97,15 @@ spec:
             rollingUpdate:
               maxSurge: 0
               maxUnavailable: 1
+        # Lab: OAP is switched off (replicas 0) because it uses too much CPU on one node. The Deployment is named "oap".
+        # The ManagementPlane status and the postflight will show it as not ready. Remove this overlay to run OAP again.
+        overlays:
+          - apiVersion: apps/v1
+            kind: Deployment
+            name: oap
+            patches:
+              - path: spec.replicas
+                value: 0
       retentionPeriodDays: 2
       storageIndexMergingEnabled: true
       storageSpecificIndexSettings:

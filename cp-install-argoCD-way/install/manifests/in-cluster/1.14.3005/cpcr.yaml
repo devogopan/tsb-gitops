@@ -24,6 +24,17 @@ spec:
           chained: true
           configurationDirectory: /etc/cni/net.d
           revision: default
+    oap:
+      kubeSpec:
+        deployment:
+          replicaCount: 1
+        overlays:
+          - apiVersion: apps/v1
+            kind: Deployment
+            name: oap-deployment
+            patches:
+              - path: spec.replicas
+                value: 0
     xcp:
       centralAuthMode: JWT
       centralProvidedCaCert: true
