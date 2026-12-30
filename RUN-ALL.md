@@ -159,7 +159,7 @@ curl -k -s https://zbin-0.aegle.info/ip --connect-to zbin-0.aegle.info:443:<t2-g
 ## 7. Start again from a clean state
 
 Reverse order. Keeps kind, Postgres, ES, Argo CD, Vault and the registry. The images stay in the registry, so image-sync skips the copy.
-Nothing in this section is rehearsed on the lab.
+Nothing in this section is rehearsed on the lab. It removes every CRD of `tetrate.io` and `istio.io` and the Argo CD projects `tsb`, `mp-install-prereqs` and `cp-install`, so do not use it on a cluster that has other TSB or Istio installs.
 
 ```bash
 # 6, 5: CP postflight and the test objects (cascade removes them, also the Tenant, Workspace and Group in TSB), then the CP
@@ -195,6 +195,12 @@ kubectl delete clusterrole,clusterrolebinding mp-preflight-check --ignore-not-fo
 kubectl delete clusterissuer,clustersecretstore --all --ignore-not-found
 kubectl get validatingwebhookconfiguration,mutatingwebhookconfiguration -o name | grep -E 'cert-manager|external-secrets' | xargs kubectl delete
 kubectl get crd -o name | grep -E 'cert-manager|external-secrets' | xargs kubectl delete
+
+# the CRDs of Tetrate and Istio (after every Application, MP and CP above is gone: this removes any CR still left of these kinds)
+kubectl get crd -o name | grep -E 'tetrate\.io|istio\.io' | xargs kubectl delete
+
+# the Argo CD projects (last: a project with an Application in it cannot be deleted). The next run applies them again in steps 1 and 5.
+kubectl -n argocd delete appproject tsb mp-install-prereqs cp-install --ignore-not-found
 ```
 
 `kubectl delete ns tsb istio-system` only if nothing else is in them. On macOS `xargs -r` is not available (an error on an empty list is fine).
@@ -205,6 +211,7 @@ Check that nothing is left, then start at step 1:
 ```bash
 argocd app list
 kubectl get ns | grep -E 'preflight|postflight|image-sync|cert-manager|external-secrets'
-kubectl get crd | grep -E 'cert-manager|external-secrets|managementplanes|controlplanes'
+kubectl get crd | grep -E 'cert-manager|external-secrets|tetrate\.io|istio\.io'
+kubectl -n argocd get appproject                                                     # only default
 curl -sk -u admin:<password> https://<envoy-ip>:8443/v2/organizations/tetrate/clusters       # no cluster of this name (only if the MP is still up)
 ```
