@@ -1,0 +1,31 @@
+# Runs at the end of every sync of cp-postflight (PostSync): waits for the config to propagate, then sends a request through the gateway.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cp-traffic
+  namespace: cp-postflight
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-options: ServerSideApply=false
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: cp-traffic
+      volumes:
+        - name: script
+          configMap: {name: cp-traffic-script}
+      containers:
+        - name: traffic
+          image: docker.io/alpine/k8s:1.34.13
+          envFrom:
+            - configMapRef: {name: cp-traffic-config}
+          volumeMounts:
+            - {name: script, mountPath: /scripts}
+          command: ["/bin/sh", "/scripts/traffic.sh"]

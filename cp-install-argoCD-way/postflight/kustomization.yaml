@@ -6,6 +6,8 @@ resources:
   - rbac.yaml
   - cronjob.yaml
   - job.yaml
+  # the traffic test: its objects have later sync waves (10 and up) than the check Job (wave 1), its Job is PostSync. Remove this line to run the check only.
+  - traffic-test
 # one script for the CronJob and for the Job that runs at every sync
 configMapGenerator:
   - name: cp-postflight-script

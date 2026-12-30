@@ -51,6 +51,12 @@ spec:
             patches:
               - path: spec.replicas
                 value: 0
+    # GitOps: TSB objects (tsb.tetrate.io, gateway.tsb.tetrate.io ...) applied in the cluster go to the Management Plane. The traffic test needs it.
+    # MP and CP are on one cluster, so only the CP one is active (the operator ignores the MP one when both are enabled).
+    gitops:
+      enabled: true
+      reconcileInterval: 600s
+      batchWindow: 1s
     xcp:
       centralAuthMode: JWT
       centralProvidedCaCert: true

@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# A copy of config/base and config/routes/zbin-0 with three changes: the TLS Secret is a cert-manager Certificate (no key in Git),
+# the Workspace and Group select cluster108 (not demo/abc), and the duplicate annotations: keys are merged. config/ itself is not touched.
+# No "namespace:" here on purpose: the objects are in different namespaces.
+resources:
+  - 00-namespaces.yaml
+  - 01-tier2-certificate.yaml
+  - 02-gw-install.yaml
+  - 03-app-deploy-svc.yaml
+  - 10-tsb-tenant.yaml
+  - 11-tsb-workspace.yaml
+  - 12-tsb-gatewaygroup.yaml
+  - 13-istio-gateway.yaml
+  - 14-istio-virtualservice.yaml
+  - check-config.yaml
+  - check-rbac.yaml
+  - check-job.yaml
+configMapGenerator:
+  - name: cp-traffic-script
+    namespace: cp-postflight
+    files:
+      - traffic.sh

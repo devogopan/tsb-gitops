@@ -25,6 +25,8 @@ spec:
       containers:
         - name: postflight
           image: docker.io/alpine/k8s:1.34.13
+          env:
+            - {name: RUN_MODE, value: sync}   # the hourly CronJob has no RUN_MODE: it always reports a FAIL
           envFrom:
             - configMapRef: {name: cp-postflight-config}
           volumeMounts:

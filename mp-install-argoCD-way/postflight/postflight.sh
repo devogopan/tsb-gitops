@@ -22,10 +22,10 @@ echo "postflight $(date -u +%Y-%m-%dT%H:%M:%SZ) expected version $EXPECTED_VERSI
 # ---------- 1. ManagementPlane ----------
 if kubectl -n "$NS" get managementplane "$MP_NAME" -o json > "$D/mp.json" 2>"$D/mp.err"; then
   phase="$(jq -r '.status.phase // "unknown"' "$D/mp.json")"
-  if [ "$phase" = "INSTALLED" ]; then pass "managementplane: phase INSTALLED"; else fail "managementplane: phase is $phase"; fi
-  bad="$(jq -r '[.status.components | .. | objects | select(has("status")) | select(.status != "INSTALLED") | .status] | length' "$D/mp.json")"
+  if [ "$phase" = "INSTALLED" ]; then pass "managementplane: phase INSTALLED"; else fail "managementplane: phase is $phase$(jq -r '[.status.conditions[]? | select(.status != "True") | "\(.type)=\(.status) \(.message // .reason // "")"] | join("; ") | if . == "" then "" else " (" + .[0:300] + ")" end' "$D/mp.json")"; fi
   total="$(jq -r '[.status.components | .. | objects | select(has("status"))] | length' "$D/mp.json")"
-  if [ "$total" -gt 0 ] && [ "$bad" = 0 ]; then pass "managementplane: all $total components INSTALLED"; else fail "managementplane: $bad of $total components are not INSTALLED"; fi
+  badlist="$(jq -r '[.status.components | paths(type == "object" and has("status")) as $p | {n: ($p | map(tostring) | join(".")), s: getpath($p).status} | select(.s != "INSTALLED") | "\(.n)=\(.s)"] | join(", ")' "$D/mp.json")"
+  if [ "$total" -gt 0 ] && [ -z "$badlist" ]; then pass "managementplane: all $total components INSTALLED"; else fail "managementplane: components not INSTALLED: ${badlist:-none reported} (of $total)"; fi
   ver="$(jq -r '.status.tsbVersion // "unknown"' "$D/mp.json")"
   if [ "$ver" = "v$EXPECTED_VERSION" ]; then pass "managementplane: version $ver"; else fail "managementplane: version is $ver, expected v$EXPECTED_VERSION"; fi
 else
@@ -34,11 +34,11 @@ fi
 
 # ---------- 2. workloads ----------
 kubectl -n "$NS" get deploy -o json > "$D/deploy.json" 2>/dev/null
-notready="$(jq -r '[.items[] | select((.status.readyReplicas // 0) < (.spec.replicas // 1)) | .metadata.name] | join(" ")' "$D/deploy.json")"
+notready="$(jq -r '[.items[] | select((.status.readyReplicas // 0) < (.spec.replicas // 1)) | "\(.metadata.name)(\(.status.readyReplicas // 0)/\(.spec.replicas // 1) ready)"] | join(" ")' "$D/deploy.json")"
 n="$(jq '.items | length' "$D/deploy.json")"
 if [ "$n" -gt 0 ] && [ -z "$notready" ]; then pass "workloads: all $n Deployments ready in $NS"; else fail "workloads: not ready in $NS: ${notready:-no Deployments found}"; fi
 kubectl -n "$NS" get pods -o json > "$D/pods.json" 2>/dev/null
-crash="$(jq -r '[.items[] | .metadata.name as $p | (.status.containerStatuses // [])[] | select(.state.waiting.reason == "CrashLoopBackOff" or .state.waiting.reason == "ImagePullBackOff" or .state.waiting.reason == "ErrImagePull") | $p] | unique | join(" ")' "$D/pods.json")"
+crash="$(jq -r '[.items[] | .metadata.name as $p | (.status.containerStatuses // [])[] | select(.state.waiting.reason == "CrashLoopBackOff" or .state.waiting.reason == "ImagePullBackOff" or .state.waiting.reason == "ErrImagePull") | "\($p)/\(.name)(\(.state.waiting.reason))"] | unique | join(" ")' "$D/pods.json")"
 if [ -z "$crash" ]; then pass "workloads: no pod crash-looping or failing to pull"; else fail "workloads: pods failing: $crash"; fi
 restarts="$(jq -r --argjson m "$RESTART_WARN" '[.items[] | .metadata.name as $p | (.status.containerStatuses // [])[] | select(.restartCount > $m) | "\($p)(\(.restartCount))"] | join(" ")' "$D/pods.json")"
 if [ -z "$restarts" ]; then pass "workloads: no container restarted more than $RESTART_WARN times"; else warn "workloads: many restarts: $restarts"; fi
@@ -46,7 +46,7 @@ if [ -z "$restarts" ]; then pass "workloads: no container restarted more than $R
 # ---------- 3. certificates ----------
 kubectl -n "$NS" get certificate -o json > "$D/certs.json" 2>/dev/null
 nc="$(jq '.items | length' "$D/certs.json")"
-notrdy="$(jq -r '[.items[] | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | .metadata.name] | join(" ")' "$D/certs.json")"
+notrdy="$(jq -r '[.items[] | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | "\(.metadata.name)(\(([.status.conditions[]? | select(.type == "Ready")][0].message // "no Ready condition") | .[0:120]))"] | join(" ")' "$D/certs.json")"
 if [ "$nc" -gt 0 ] && [ -z "$notrdy" ]; then pass "certificates: all $nc Certificates Ready in $NS"; else fail "certificates: not Ready: ${notrdy:-none found}"; fi
 soon="$(jq -r --argjson w "$EXPIRY_WARN_DAYS" '[.items[] | select(.status.notAfter) | {n: .metadata.name, d: (((.status.notAfter | fromdateiso8601) - now) / 86400 | floor)} | select(.d < $w) | "\(.n)(\(.d)d)"] | join(" ")' "$D/certs.json")"
 gone="$(jq -r '[.items[] | select(.status.notAfter) | {n: .metadata.name, d: (((.status.notAfter | fromdateiso8601) - now) / 86400 | floor)} | select(.d < 3) | "\(.n)(\(.d)d)"] | join(" ")' "$D/certs.json")"
@@ -62,7 +62,7 @@ done
 r="$(kubectl get clustersecretstore "$ESO_STORE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
 if [ "$r" = "True" ]; then pass "eso: ClusterSecretStore $ESO_STORE is Ready"; else fail "eso: ClusterSecretStore $ESO_STORE is not Ready (status '${r:-missing}')"; fi
 kubectl -n "$NS" get externalsecret -o json > "$D/es.json" 2>/dev/null
-notsync="$(jq -r '[.items[] | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | .metadata.name] | join(" ")' "$D/es.json")"
+notsync="$(jq -r '[.items[] | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | "\(.metadata.name)(\(([.status.conditions[]? | select(.type == "Ready")][0].message // "no Ready condition") | .[0:120]))"] | join(" ")' "$D/es.json")"
 ne="$(jq '.items | length' "$D/es.json")"
 if [ "$ne" -gt 0 ] && [ -z "$notsync" ]; then pass "eso: all $ne ExternalSecrets in $NS are synced"; else fail "eso: ExternalSecrets not synced in $NS: ${notsync:-none found}"; fi
 
@@ -97,6 +97,7 @@ fi
 # ---------- result ----------
 NF="$(wc -l < "$D/fail" | tr -d ' ')"; NW="$(wc -l < "$D/warn" | tr -d ' ')"
 if [ "$NF" = 0 ]; then RESULT=pass; else RESULT=fail; fi
+[ "$NF" = 0 ] || { echo "=== FAILED ($NF) ==="; sed 's/^/  - /' "$D/fail"; echo "=== end of failures ==="; }
 echo "RESULT: $RESULT ($NF failures, $NW warnings)"
 CM=mp-postflight-last
 kubectl -n mp-postflight get configmap "$CM" >/dev/null 2>&1 || kubectl -n mp-postflight create configmap "$CM" >/dev/null 2>&1

@@ -1,7 +1,9 @@
-# The postflight check of the Control Plane. Apply by hand once, after the CP is installed:
+# The postflight check of the Control Plane, with the traffic test. Manual sync: nothing is applied until you sync it.
+# Apply by hand once, after the CP is installed:
 #   kubectl -n argocd apply -f cp-install-argoCD-way/postflight/application.yaml
-# It stays: a CronJob runs the check every hour (postflight.sh). A sync of this Application runs it again at once:
+# It stays: a CronJob runs the check every hour (postflight.sh, after the first sync). A sync of this Application runs the check and the traffic test:
 #   argocd app sync cp-postflight
+# One sync runs in this order: the check Job (wave 1), then the test backend and route (waves 10-31, traffic-test/), then the traffic Job (PostSync).
 # Read the result:  kubectl -n cp-postflight logs job/cp-postflight-now      (last sync)
 #                   kubectl -n cp-postflight get jobs                        (hourly runs, the last 3 successful and 5 failed)
 #                   kubectl -n cp-postflight get cm cp-postflight-last -o yaml
@@ -20,9 +22,6 @@ spec:
     server: https://kubernetes.default.svc
     namespace: cp-postflight
   syncPolicy:
-    automated:
-      prune: false
-      selfHeal: false
     syncOptions:
       - ServerSideApply=true
       - CreateNamespace=true
@@ -32,3 +31,11 @@ spec:
       kind: CronJob
       jsonPointers:
         - /spec/suspend
+    # the TSB objects of the traffic test get these annotations from the CP GitOps component
+    - group: "*"
+      kind: "*"
+      jqPathExpressions:
+        - '.metadata.annotations["gitops.tsb.tetrate.io/applied-at"]'
+        - '.metadata.annotations["gitops.tsb.tetrate.io/applied-hash"]'
+        - '.metadata.finalizers'
+        - '.status'

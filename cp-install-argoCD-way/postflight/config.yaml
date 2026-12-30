@@ -11,3 +11,4 @@ data:
   CP_NAME: "controlplane"
   OAP_DEPLOYMENT: "oap-deployment"                # when this Deployment is scaled to 0, a lost telemetry store connection is only a WARN
   RESTART_WARN: "5"                               # WARN when a container restarted more than this
+  CONTINUE_ON_FAIL: "true"                        # sync Job only: a FAIL is reported, but the sync goes on to the traffic test. Set "false" to stop the sync on a FAIL

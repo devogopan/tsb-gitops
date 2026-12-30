@@ -15,6 +15,7 @@
 #   6 values rules  the rules the CP operator applies to isolation boundaries, revisions, CNI and overlays
 #   7 cp-preflight  the CP preflight: Job script, RBAC, ExternalSecrets, certificates at run time, Application
 #   8 postflight    the hourly check of the running CP: script, CronJob, read-only RBAC, expected version
+#   9 traffic test  the test backend and route from Git, and the check Job (postflight/traffic-test/)
 set -uo pipefail
 cd "$(dirname "$0")"
 
@@ -174,13 +175,34 @@ eq  "CronJob and the sync Job use the same script"  "cp-postflight-script" "$(yq
 eq  "the sync Job uses the same script"             "cp-postflight-script" "$(yq -r '.spec.template.spec.volumes[0].configMap.name' $PF/job.yaml)"
 eq  "the sync Job is a Sync hook (runs at every sync)" "Sync" "$(yq -r '.metadata.annotations["argocd.argoproj.io/hook"]' $PF/job.yaml)"
 eq  "postflight Application reads the CP postflight folder" "cp-install-argoCD-way/postflight" "$(yq -r '.spec.source.path' $PF/application.yaml)"
-eq  "postflight Application syncs automatically, no prune" "false" "$(yq '.spec.syncPolicy.automated.prune' $PF/application.yaml)"
+eq  "postflight Application has no automated sync (it creates TSB objects)" "null" "$(yq '.spec.syncPolicy.automated' $PF/application.yaml)"
 eq  "no Role grants any verb on Secrets"            "0" "$(yq -r 'select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select(.resources[] == "secrets") | .verbs[]' $PF/rbac.yaml | grep -v '^---$' | wc -l | tr -d ' ')"
 eq  "no write verb in the istio-system Role (read-only)" "0" "$(yq -r 'select(.kind == "Role" and .metadata.namespace == "istio-system") | .rules[] | .verbs[]' $PF/rbac.yaml | grep -v '^---$' | grep -Ev '^(get|list)$' | wc -l | tr -d ' ')"
 eq  "OAP_DEPLOYMENT is the Deployment of the CP values overlay" "$(yq -r '.spec.components.oap.kubeSpec.overlays[0].name' $CPV)" "$(yq -r '.data.OAP_DEPLOYMENT' $PF/config.yaml)"
 no  "no permission to create service account tokens" grep -q 'serviceaccounts/token' $PF/rbac.yaml
 no  "the script never reads a Secret"               grep -Eq 'get secret|get secrets' $PF/postflight.sh
 no  "the script never asks for a token"             grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $PF/postflight.sh
+
+section "9 traffic test (part of cp-postflight)"
+TT=../postflight/traffic-test
+yes "traffic script has valid shell syntax"         sh -n $TT/traffic.sh
+if command -v kubectl >/dev/null; then yes "traffic-test kustomization renders" sh -c "kubectl kustomize $TT >/dev/null"; fi
+eq  "CP GitOps component is on (the TSB objects need it)" "true" "$(yq '.spec.components.gitops.enabled' $CPV)"
+eq  "Workspace selects the CP cluster"              "cluster108/app-httpbin cluster108/tier2" "$(yq -r '.spec.namespaceSelector.names | join(" ")' $TT/11-tsb-workspace.yaml)"
+eq  "Group selects the CP cluster"                  "cluster108/app-httpbin cluster108/tier2" "$(yq -r '.spec.namespaceSelector.names | join(" ")' $TT/12-tsb-gatewaygroup.yaml)"
+eq  "the selected cluster is the CLUSTER_NAME of the preflight" "$(yq -r '.data.CLUSTER_NAME' $CPF/config.yaml)" "$(yq -r '.spec.namespaceSelector.names[0]' $TT/11-tsb-workspace.yaml | cut -d/ -f1)"
+yes "cp-postflight includes the traffic test"       grep -qx '  - traffic-test' $PF/kustomization.yaml
+eq  "the check Job is a Sync hook of wave 1"        "1" "$(yq -r '.metadata.annotations["argocd.argoproj.io/sync-wave"]' $PF/job.yaml)"
+eq  "every test object has a wave after the check Job (lowest wave of the test objects)" "ok" "$(kubectl kustomize $PF | yq -r 'select(.metadata.annotations["argocd.argoproj.io/sync-wave"] != null) | select(.kind != "Job") | select(.metadata.namespace != "cp-postflight") | .metadata.annotations["argocd.argoproj.io/sync-wave"]' | grep -v '^---$' | sort -n | head -1 | awk '{print ($1 > 1) ? "ok" : "early"}')"
+eq  "the sync Job tells the script it is a sync"    "sync" "$(yq -r '.spec.template.spec.containers[0].env[] | select(.name == "RUN_MODE") | .value' $PF/job.yaml)"
+eq  "CONTINUE_ON_FAIL is true or false"             "ok" "$(yq -r '.data.CONTINUE_ON_FAIL' $PF/config.yaml | grep -Eqx 'true|false' && echo ok)"
+eq  "the check Job is a PostSync hook"              "PostSync" "$(yq -r '.metadata.annotations["argocd.argoproj.io/hook"]' $TT/check-job.yaml)"
+no  "no Secret object in the traffic test"          sh -c "kubectl kustomize $TT | grep -q '^kind: Secret'"
+no  "no Role grants any verb on Secrets"            sh -c "yq -r 'select(.kind == \"Role\") | .rules[] | .resources[]' $TT/check-rbac.yaml | grep -qx secrets"
+eq  "no write verb outside the result ConfigMap"    "0" "$(yq -r 'select(.kind == "Role" and .metadata.name == "cp-traffic-read") | .rules[] | .verbs[]' $TT/check-rbac.yaml | grep -v '^---$' | grep -Ev '^(get|list)$' | wc -l | tr -d ' ')"
+no  "the script never reads a Secret"               grep -Eq 'get secret|get secrets' $TT/traffic.sh
+yes "the script sends the request with --connect-to" grep -q -- '--connect-to' $TT/traffic.sh
+eq  "TEST_HOST is the host of the Gateway"          "$(yq -r '.data.TEST_HOST' $TT/check-config.yaml)" "$(yq -r 'select(.kind == "Gateway") | .spec.servers[0].hosts[0]' $TT/13-istio-gateway.yaml | grep -v "^---$" | cut -d/ -f2)"
 
 echo
 if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; exit 0; fi

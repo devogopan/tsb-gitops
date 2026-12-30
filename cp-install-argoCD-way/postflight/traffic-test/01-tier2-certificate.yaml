@@ -1,0 +1,24 @@
+# Replaces config/base/01-tier2-secret.yaml (a TLS private key in Git). cert-manager makes the Secret certs-aegle, so no key is in Git.
+# A self-signed certificate is enough for the test: the curl does not verify it.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned
+  namespace: tier2
+  annotations:
+    argocd.argoproj.io/sync-wave: "13"
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: certs-aegle
+  namespace: tier2
+  annotations:
+    argocd.argoproj.io/sync-wave: "14"
+spec:
+  secretName: certs-aegle
+  dnsNames:
+    - zbin-0.aegle.info
+  issuerRef: {name: selfsigned, kind: Issuer}

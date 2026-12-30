@@ -1,0 +1,19 @@
+# Settings of the traffic test. CLUSTER_NAME is the cluster in TSB (the same as CLUSTER_NAME in preflight/config.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cp-traffic-config
+  namespace: cp-postflight
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+data:
+  GATEWAY_NS: "tier2"
+  GATEWAY_NAME: "t2-gateway"                  # Deployment and Service made by the install.tetrate.io Gateway
+  APP_NS: "app-httpbin"
+  APP_NAME: "httpbin"
+  TSB_CONFIG_NS: "tsb-config"
+  TEST_HOST: "zbin-0.aegle.info"              # the host of the Gateway and VirtualService
+  TEST_PORT: "8443"                           # the port of the Gateway server (the Service port is found from its targetPort)
+  TEST_PATH: "/get"
+  PROPAGATION_TIMEOUT: "180"                  # seconds to wait for the TSB objects to be applied
+  TRAFFIC_TIMEOUT: "180"                      # seconds to wait for a 200 through the gateway

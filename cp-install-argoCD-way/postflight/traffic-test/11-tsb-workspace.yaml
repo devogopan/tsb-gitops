@@ -1,0 +1,14 @@
+apiVersion: tsb.tetrate.io/v2
+kind: Workspace
+metadata:
+  name: tier2-httpbin
+  namespace: tsb-config
+  annotations:
+    argocd.argoproj.io/sync-wave: "17"
+    tsb.tetrate.io/organization: tetrate
+    tsb.tetrate.io/tenant: tetrate
+spec:
+  namespaceSelector:
+    names:
+    - cluster108/app-httpbin     # <cluster name in TSB>/<namespace>. Same as CLUSTER_NAME of the CP preflight (./test.sh checks)
+    - cluster108/tier2

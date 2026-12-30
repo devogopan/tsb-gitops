@@ -1,0 +1,11 @@
+apiVersion: tsb.tetrate.io/v2
+kind: Tenant
+metadata:
+  name: tetrate
+  namespace: tsb-config
+  annotations:
+    argocd.argoproj.io/sync-wave: "16"
+    tsb.tetrate.io/organization: tetrate
+spec:
+  displayName: tetrate
+  description: tetrate

@@ -109,7 +109,7 @@ curl -sk -u admin:<password> https://<envoy>:8443/v2/organizations/tetrate/clust
 
 ## 5. Keep checking (postflight)
 
-After the CP is installed, apply the postflight Application once. It stays, and checks the CP every hour:
+After the CP is installed, apply the postflight Application once. It stays, and checks the CP every hour (after its first sync):
 
 ```bash
 kubectl -n argocd apply -f cp-install-argoCD-way/postflight/application.yaml          # from tsb-gitops/
@@ -118,15 +118,64 @@ kubectl -n argocd apply -f cp-install-argoCD-way/postflight/application.yaml    
 | When | How |
 |---|---|
 | Every hour | a CronJob (`cp-postflight` in namespace `cp-postflight`) runs the check |
-| Right now | `argocd app sync cp-postflight` (a hook Job runs the same script) |
+| First run, and every run on purpose | `argocd app sync cp-postflight` (a hook Job runs the same script, then the traffic test follows) |
 | Result | `kubectl -n cp-postflight logs job/cp-postflight-now`, `kubectl -n cp-postflight get cm cp-postflight-last -o yaml` |
 | Pause it | `kubectl -n cp-postflight patch cronjob cp-postflight -p '{"spec":{"suspend":true}}'` (set `false` to resume) |
 
-What it checks (read-only, no Secret is read): the ControlPlane phase, components and version (`EXPECTED_VERSION` in `postflight/config.yaml`,
+What the check Job reads (read-only, no Secret is read): the ControlPlane phase, components and version (`EXPECTED_VERSION` in `postflight/config.yaml`,
 the same as the `cp` Application), the connection to the Management Plane, the connection to the telemetry store, Deployments and pods in `istio-system`, the ExternalSecrets.
 A FAIL fails the Job. `./test.sh` checks that `EXPECTED_VERSION` is the version in `argocd/cp-application.yaml`: change both on an upgrade.
 
 With OAP scaled to 0 (lab), the component status of OAP makes the postflight FAIL. A lost telemetry store connection is only a WARN then.
+
+### Traffic test (a route and a backend from Git)
+
+It is part of the same Application: one sync of `cp-postflight` runs, in this order:
+
+| Order | What |
+|---|---|
+| 1 | the check Job `cp-postflight-now` (sync wave 1) |
+| 2 | the test backend (httpbin), the Certificate, the Tenant, Workspace and Group, then the Istio Gateway and VirtualService of the route zbin-0 (waves 10 to 31) |
+| 3 | the traffic Job `cp-traffic` (PostSync): propagation, then a request through the gateway |
+
+If the check Job fails, the sync stops and the test objects are not applied. In the lab the check fails while OAP is scaled to 0, so `CONTINUE_ON_FAIL` in `postflight/config.yaml`
+is `"true"`: the sync Job reports the FAIL (see the log and `cp-postflight-last`) and the sync goes on. Set it to `"false"` to make the check a gate. The hourly CronJob always reports its FAIL.
+
+```bash
+argocd app sync cp-postflight
+kubectl -n cp-postflight logs job/cp-postflight-now      # the check
+kubectl -n cp-postflight logs job/cp-traffic             # the traffic test
+kubectl -n cp-postflight get cm cp-postflight-last cp-traffic-last -o yaml
+```
+
+`postflight/traffic-test/` is a copy of `config/base` and `config/routes/zbin-0` of this repo with three changes (`config/` itself is untouched):
+the TLS Secret with a private key is a cert-manager Certificate (`certs-aegle`, self-signed, no key in Git), the Workspace and Group select `cluster108` instead of `demo` and `abc`, and the duplicate `annotations:` keys are merged.
+The CP GitOps component must be on (`spec.components.gitops.enabled` in the CP values, it is), because the Tenant, Workspace and Group are TSB objects applied in `tsb-config`.
+
+The traffic Job checks, in this order:
+
+| Step | What |
+|---|---|
+| propagation | the Tenant, Workspace and Group have the annotation `gitops.tsb.tetrate.io/applied-hash` (applied to the Management Plane), within `PROPAGATION_TIMEOUT` |
+| backend | httpbin is ready and has the `istio-proxy` sidecar |
+| gateway | `t2-gateway` is ready, the Certificate is Ready, the Istio Gateway and VirtualService exist |
+| traffic | `curl -k --connect-to zbin-0.aegle.info:8443:t2-gateway.tier2.svc.cluster.local:<service port> https://zbin-0.aegle.info:8443/get` gives 200 from httpbin, within `TRAFFIC_TIMEOUT` |
+
+`--connect-to` sends the request to the gateway Service and keeps the host name and the SNI, so no DNS entry or load balancer address is needed.
+Settings are in `postflight/traffic-test/check-config.yaml`. Each FAIL says what is missing and for how long it waited.
+The Application has a manual sync, because it creates the TSB Tenant, Workspace and Group. Nothing is applied until you run `argocd app sync cp-postflight`.
+
+To change something (a setting, the script, a test object):
+
+1. Edit the file in `postflight/` or `postflight/traffic-test/`. Settings: `postflight/config.yaml` (check, `CONTINUE_ON_FAIL`) and `postflight/traffic-test/check-config.yaml` (host, port, timeouts).
+   Another route: copy `config/routes/zbin-N` into `traffic-test/`, add it to its `kustomization.yaml`, and set `TEST_HOST`.
+2. `./test.sh --quick`, then commit and push.
+3. `argocd app diff cp-postflight`, then `argocd app sync cp-postflight`. A changed Application file is applied with `kubectl -n argocd apply -f cp-install-argoCD-way/postflight/application.yaml`.
+
+An upgrade needs `EXPECTED_VERSION` in `postflight/config.yaml` changed too (`./test.sh` checks it).
+To run without the test: remove `- traffic-test` from `postflight/kustomization.yaml`. `prune` is off, so delete what is left by hand: `kubectl delete ns tier2 app-httpbin`
+and the TSB objects in `tsb-config` (`kubectl -n tsb-config delete tenants.tsb.tetrate.io,workspaces.tsb.tetrate.io,groups.gateway.tsb.tetrate.io --all`).
+Do not apply `argocd-config/tsb-base-application.yaml` and `tsb-routes-applicationset.yaml` at the same time: they own the same objects.
 
 ## 6. If it does not come up
 

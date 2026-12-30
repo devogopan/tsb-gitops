@@ -1,0 +1,109 @@
+# Read-only on the test objects. The Roles in the test namespaces are wave 13, after those namespaces exist (wave 10-12). No Secret. The only writes are the result ConfigMap in cp-postflight.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cp-traffic
+  namespace: cp-postflight
+  annotations: {argocd.argoproj.io/sync-wave: "0"}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cp-traffic-result
+  namespace: cp-postflight
+  annotations: {argocd.argoproj.io/sync-wave: "0"}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cp-traffic-result
+  namespace: cp-postflight
+  annotations: {argocd.argoproj.io/sync-wave: "0"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cp-traffic-result}
+subjects:
+  - {kind: ServiceAccount, name: cp-traffic, namespace: cp-postflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cp-traffic-read
+  namespace: tsb-config
+  annotations: {argocd.argoproj.io/sync-wave: "13"}
+rules:
+  - apiGroups: ["tsb.tetrate.io"]
+    resources: ["tenants", "workspaces"]
+    verbs: ["get", "list"]
+  - apiGroups: ["gateway.tsb.tetrate.io"]
+    resources: ["groups"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cp-traffic-read
+  namespace: tsb-config
+  annotations: {argocd.argoproj.io/sync-wave: "13"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cp-traffic-read}
+subjects:
+  - {kind: ServiceAccount, name: cp-traffic, namespace: cp-postflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cp-traffic-read
+  namespace: tier2
+  annotations: {argocd.argoproj.io/sync-wave: "13"}
+rules:
+  - apiGroups: [""]
+    resources: ["services", "pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.istio.io"]
+    resources: ["gateways"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cp-traffic-read
+  namespace: tier2
+  annotations: {argocd.argoproj.io/sync-wave: "13"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cp-traffic-read}
+subjects:
+  - {kind: ServiceAccount, name: cp-traffic, namespace: cp-postflight}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cp-traffic-read
+  namespace: app-httpbin
+  annotations: {argocd.argoproj.io/sync-wave: "13"}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.istio.io"]
+    resources: ["virtualservices"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cp-traffic-read
+  namespace: app-httpbin
+  annotations: {argocd.argoproj.io/sync-wave: "13"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cp-traffic-read}
+subjects:
+  - {kind: ServiceAccount, name: cp-traffic, namespace: cp-postflight}
