@@ -8,6 +8,8 @@ Single source of truth for TSB, managed by Argo CD:
 Argo CD only talks to the Kubernetes API. TSB objects are applied as Kubernetes CRs, and the
 TSB GitOps webhook and operator push them into TSB.
 
+Fresh install of the MP and the CP with Argo CD, all steps in order: `RUN-ALL.md`.
+
 ## Layout today
 
 ```

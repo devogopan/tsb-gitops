@@ -1,0 +1,210 @@
+# Run everything, in order
+
+Cluster: `in-cluster` (this is the MP cluster, CP will be on the same cluster)
+
+One file for a full run: MP preflight, MP install, MP postflight, CP preflight, CP install, CP postflight (with the traffic test).
+It has only the commands and what to look for. The reasons and the troubleshooting are in the file named at each step.
+Run every command from `tsb-gitops/` unless a `cd` says otherwise. Argo CD pulls from Git, so commit and push before each apply.
+
+| Step | What | Detail |
+|---|---|---|
+| 0 | before every run | |
+| 1 | MP preflight | `mp-install-argoCD-way/PREFLIGHT.md` |
+| 2 | MP install | `mp-install-argoCD-way/install/INSTALL-MP.md` |
+| 3 | MP postflight | `INSTALL-MP.md` section 5 |
+| 4 | CP preflight | `cp-install-argoCD-way/PREFLIGHT-CP.md` |
+| 5 | CP install | `cp-install-argoCD-way/install/INSTALL-CP.md` |
+| 6 | CP postflight and traffic test | `INSTALL-CP.md` section 5 |
+| 7 | start again from a clean state | |
+
+## 0. Before every run
+
+`SETUP.md` is done once (kind, Postgres, ES, Argo CD with the health setting for child Applications, registry, Vault). Then, each time:
+
+```bash
+argocd login <argocd-address> --username admin --password "$(cat mp-install-argoCD-way/argo-password)"   # do not print the password
+kubectl get nodes
+argocd app list
+curl -s http://<vault-ip>:8200/v1/sys/health | jq '.initialized, .sealed'          # true, false
+```
+
+Render and test the manifests, then push:
+
+```bash
+(cd mp-install-argoCD-way/install && ./render.sh --check && ./test.sh --quick)
+(cd cp-install-argoCD-way/install && ./render.sh --check && ./test.sh --quick)
+git status                      # argo-password, argocd-passwd, passwd, mp-cluster.yaml must not be committed
+git push
+```
+
+Values to have right (once, then they stay in Git):
+- `REPLACE_VAULT_IP` is replaced everywhere (`mp-install-argoCD-way/PREFLIGHT.md` section 1).
+- `cp-install-argoCD-way/preflight/config.yaml`: `CLUSTER_NAME`, `VAULT_ADDR`, `MP_CA_SHA256`.
+- `cp-install-argoCD-way/install/environments/in-cluster/values.yaml`: `clusterName` is the same as `CLUSTER_NAME`.
+
+## 1. MP preflight
+
+```bash
+kubectl -n argocd apply -f argocd-config/appproject-tsb.yaml
+kubectl -n argocd apply -f mp-install-argoCD-way/preflight/prereqs/appproject.yaml
+kubectl -n argocd apply -f mp-install-argoCD-way/root-application.yaml
+argocd app list                                 # prereqs-root and its children, in waves
+```
+
+The waves: `cert-manager` and `external-secrets` (0), `pki` (1), `prereqs-image-sync` and `mp-secrets` (2), `mp-preflight` (3).
+If a wave fails, fix it and run `argocd app sync prereqs-root`.
+
+Pass when:
+
+```bash
+kubectl -n mp-preflight logs job/mp-preflight -c check | tail -5      # RESULT: pass
+kubectl get clustersecretstore vault-backend                          # READY True
+kubectl get clusterissuer                                             # vault-tsb-certs and vault-istio-ca, READY True
+kubectl -n tsb get externalsecret,secret                              # admin, postgres, elastic credentials
+```
+
+To run the check again, change `RUN_ID` in `mp-install-argoCD-way/preflight/check/config.yaml`, push, and sync `mp-preflight`.
+
+## 2. MP install
+
+```bash
+kubectl -n argocd apply -f mp-install-argoCD-way/install/argocd/mp-application.yaml
+argocd app get mp                               # OutOfSync, nothing applied
+argocd app sync mp
+kubectl -n tsb get pods -w
+```
+
+About 8 to 10 minutes on the lab. The front envoy waits about 3 minutes for `tsb-certs`, and a few components restart once. Both are normal.
+
+Pass when:
+
+```bash
+kubectl -n tsb get managementplane managementplane -o yaml | yq '.status.phase'      # INSTALLED
+kubectl -n tsb get certificate                                                       # tsb-certs READY True
+kubectl -n tsb get svc envoy                                                         # EXTERNAL-IP (MetalLB)
+```
+
+OAP is scaled to 0 in the lab values, so the phase and some component statuses may not reach INSTALLED. Remove the OAP overlay in
+`mp-install-argoCD-way/install/environments/in-cluster/values.yaml` (and render, push) to run it.
+
+## 3. MP postflight
+
+```bash
+kubectl -n argocd apply -f mp-install-argoCD-way/postflight/application.yaml
+argocd app sync mp-postflight                   # runs the check at once. A CronJob runs it every hour
+kubectl -n mp-postflight logs job/mp-postflight-now
+kubectl -n mp-postflight get cm mp-postflight-last -o yaml | yq '.data'              # result, failures, warnings
+```
+
+Pass when `RESULT: pass`. With OAP off it fails on the Deployments and components, and each FAIL names them (`=== FAILED (n) ===`).
+
+## 4. CP preflight
+
+The ClusterSecretStore must allow `cp-preflight` and `istio-system` (it does, from step 1; after a change run `argocd app sync prereqs-root`).
+
+```bash
+kubectl -n argocd apply -f cp-install-argoCD-way/preflight/application.yaml
+argocd app sync cp-preflight
+kubectl -n cp-preflight logs job/cp-preflight
+```
+
+It creates the cluster in TSB, and in `istio-system` the Secrets `mp-certs`, `cluster-service-account` and (for a TLS ES) `es-certs`, plus the ExternalSecret `elastic-credentials`.
+
+Pass when:
+
+```bash
+kubectl -n cp-preflight get cm cp-preflight-last -o yaml | yq '.data'                # result: pass
+kubectl -n istio-system get secret,externalsecret                                    # mp-certs, cluster-service-account, elastic-credentials
+```
+
+## 5. CP install
+
+```bash
+kubectl -n argocd apply -f cp-install-argoCD-way/install/argocd/appproject.yaml
+kubectl -n argocd apply -f cp-install-argoCD-way/install/argocd/cp-application.yaml
+argocd app get cp                               # OutOfSync, nothing applied
+argocd app sync cp
+kubectl -n istio-system get pods -w
+```
+
+Pass when:
+
+```bash
+kubectl -n istio-system get controlplane controlplane -o yaml | yq '.status'         # phase INSTALLED, managementPlaneConnection.connected true
+curl -sk -u admin:<password> https://<envoy-ip>:8443/v2/organizations/tetrate/clusters/<CLUSTER_NAME> | jq '.state'
+```
+
+With OAP off, the telemetry store connection stays not connected and the phase may stay short of INSTALLED.
+
+## 6. CP postflight and traffic test
+
+One sync runs the check, then deploys the test backend and the zbin-0 route from Git, then sends a request through the gateway.
+
+```bash
+kubectl -n argocd apply -f cp-install-argoCD-way/postflight/application.yaml
+argocd app sync cp-postflight
+kubectl -n cp-postflight logs job/cp-postflight-now        # the check
+kubectl -n cp-postflight logs job/cp-traffic               # propagation, backend, gateway, 200 through the gateway
+kubectl -n cp-postflight get cm cp-postflight-last cp-traffic-last -o yaml | yq '.data'
+```
+
+Pass when the traffic Job prints `RESULT: pass`. By hand:
+
+```bash
+curl -k -s https://zbin-0.aegle.info/ip --connect-to zbin-0.aegle.info:443:<t2-gateway EXTERNAL-IP>:443
+```
+
+`CONTINUE_ON_FAIL: "true"` in `cp-install-argoCD-way/postflight/config.yaml` lets the sync go on to the traffic test when the check fails (OAP off). Set `"false"` to stop on a FAIL.
+
+## 7. Start again from a clean state
+
+Reverse order. Keeps kind, Postgres, ES, Argo CD, Vault and the registry. The images stay in the registry, so image-sync skips the copy.
+Nothing in this section is rehearsed on the lab.
+
+```bash
+# 6, 5: CP postflight and the test objects (cascade removes them, also the Tenant, Workspace and Group in TSB), then the CP
+argocd app delete cp-postflight --cascade -y
+kubectl delete ns cp-postflight tier2 app-httpbin --ignore-not-found
+kubectl -n istio-system delete controlplane controlplane         # the operator removes the components. Wait for the pods to go
+argocd app delete cp -y                                          # no cascade: remove the operator and the CRD next
+kubectl delete -f cp-install-argoCD-way/install/manifests/in-cluster/1.14.3005/ --ignore-not-found
+
+# 4: CP preflight, and the cluster in TSB
+argocd app delete cp-preflight --cascade -y
+kubectl -n istio-system delete externalsecret --all --ignore-not-found
+kubectl -n cp-preflight delete externalsecret --all --ignore-not-found
+kubectl delete ns cp-preflight --ignore-not-found
+kubectl -n istio-system delete secret cluster-service-account mp-certs es-certs --ignore-not-found
+curl -sk -u admin:<password> -X DELETE https://<envoy-ip>:8443/v2/organizations/tetrate/clusters/<CLUSTER_NAME>
+curl -sk -u admin:<password> -X DELETE https://<envoy-ip>:8443/v2/organizations/tetrate/serviceaccounts/auto-cluster-<CLUSTER_NAME>
+
+# 3, 2: MP postflight, then the MP
+argocd app delete mp-postflight --cascade -y
+kubectl delete ns mp-postflight --ignore-not-found
+kubectl -n tsb delete managementplane managementplane            # wait for the pods to go
+argocd app delete mp -y
+kubectl -n tsb delete deploy,svc,sa --all
+kubectl delete crd managementplanes.install.tetrate.io
+
+# 1: MP preflight (ExternalSecrets first: only the ESO controller can remove their finalizer)
+argocd app delete prereqs-root -y
+kubectl delete externalsecret --all -A --ignore-not-found
+for a in mp-preflight mp-secrets prereqs-image-sync pki external-secrets cert-manager; do argocd app delete $a --cascade -y; done
+kubectl delete ns mp-preflight image-sync cert-manager external-secrets --ignore-not-found
+kubectl delete clusterrole,clusterrolebinding mp-preflight-check --ignore-not-found
+kubectl delete clusterissuer,clustersecretstore --all --ignore-not-found
+kubectl get validatingwebhookconfiguration,mutatingwebhookconfiguration -o name | grep -E 'cert-manager|external-secrets' | xargs kubectl delete
+kubectl get crd -o name | grep -E 'cert-manager|external-secrets' | xargs kubectl delete
+```
+
+`kubectl delete ns tsb istio-system` only if nothing else is in them. On macOS `xargs -r` is not available (an error on an empty list is fine).
+If a namespace stays in Terminating, see `mp-install-argoCD-way/PREFLIGHT.md` section 4.
+
+Check that nothing is left, then start at step 1:
+
+```bash
+argocd app list
+kubectl get ns | grep -E 'preflight|postflight|image-sync|cert-manager|external-secrets'
+kubectl get crd | grep -E 'cert-manager|external-secrets|managementplanes|controlplanes'
+curl -sk -u admin:<password> https://<envoy-ip>:8443/v2/organizations/tetrate/clusters       # no cluster of this name (only if the MP is still up)
+```
