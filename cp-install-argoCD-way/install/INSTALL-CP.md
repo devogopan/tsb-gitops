@@ -156,7 +156,7 @@ The traffic Job checks, in this order:
 
 | Step | What |
 |---|---|
-| propagation | the Tenant, Workspace and Group have the annotation `gitops.tsb.tetrate.io/applied-hash` (applied to the Management Plane), within `PROPAGATION_TIMEOUT` |
+| propagation | the Tenant, Workspace and Group have the sync status `TSBApplySuccess` (the `SYNC STATUS` column of `kubectl get`, so the Management Plane took them), within `PROPAGATION_TIMEOUT` for all three together |
 | backend | httpbin is ready and has the `istio-proxy` sidecar |
 | gateway | `t2-gateway` is ready, the Certificate is Ready, the Istio Gateway and VirtualService exist |
 | traffic | `curl -k --connect-to zbin-0.aegle.info:8443:t2-gateway.tier2.svc.cluster.local:<service port> https://zbin-0.aegle.info:8443/get` gives 200 from httpbin, within `TRAFFIC_TIMEOUT` |

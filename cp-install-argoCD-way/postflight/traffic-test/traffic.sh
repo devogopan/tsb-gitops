@@ -1,6 +1,6 @@
 #!/bin/sh
 # Traffic test of the Control Plane. Read-only. Runs at the end of every sync of cp-postflight (PostSync), after the check Job and the test objects.
-#   1 propagation  the TSB objects (Tenant, Workspace, Group) were applied to the Management Plane (annotation gitops.tsb.tetrate.io/applied-hash)
+#   1 propagation  the TSB objects (Tenant, Workspace, Group) were applied to the Management Plane (sync status TSBApplySuccess)
 #   2 backend      httpbin ready, with its sidecar
 #   3 gateway      t2-gateway ready, the Certificate certs-aegle Ready, the Istio Gateway and VirtualService exist
 #   4 traffic      curl --connect-to sends https://$TEST_HOST:$TEST_PORT$TEST_PATH to the gateway Service. Expect HTTP 200 from httpbin
@@ -13,22 +13,25 @@ fail() { echo "FAIL: $1"; printf '%s\n' "$1" >> "$D/fail"; }
 join() { tr '\n' '|' | sed 's/|$//'; }
 for t in kubectl jq curl; do command -v "$t" >/dev/null 2>&1 || { echo "missing tool in image: $t"; exit 1; }; done
 echo "traffic test $(date -u +%Y-%m-%dT%H:%M:%SZ) $TEST_HOST via $GATEWAY_NS/$GATEWAY_NAME"
-HASH='gitops.tsb.tetrate.io/applied-hash'
 
 # ---------- 1. propagation ----------
-# kind/resource  name
+# The CP GitOps component sets a condition (type contains "Ready") on each TSB object. Its reason is TSBApplySuccess when the Management Plane took it
+# (this is the SYNC STATUS column of kubectl get). One time budget for the three objects.
+PSTART="$(date +%s)"
 for o in tenants.tsb.tetrate.io/tetrate workspaces.tsb.tetrate.io/tier2-httpbin groups.gateway.tsb.tetrate.io/tier2-gg-httpbin; do
-  start="$(date +%s)"; ok=no; why="not found in $TSB_CONFIG_NS"
+  ok=no; why="not found in $TSB_CONFIG_NS"
   while :; do
     if kubectl -n "$TSB_CONFIG_NS" get "$o" -o json > "$D/o.json" 2>"$D/o.err"; then
-      h="$(jq -r --arg k "$HASH" '.metadata.annotations[$k] // ""' "$D/o.json")"
-      if [ -n "$h" ]; then ok=yes; break; fi
-      why="exists, but not applied to the Management Plane yet (no $HASH annotation). Is components.gitops.enabled true in the CP, and is the CP connected?"
+      reason="$(jq -r '(first(.status.conditions[]? | select((.type // "") | contains("Ready"))) // {}) | .reason // "none"' "$D/o.json")"
+      if [ "$reason" = TSBApplySuccess ]; then ok=yes; break; fi
+      msg="$(jq -r '(first(.status.conditions[]? | select((.type // "") | contains("Ready"))) // {}) | .message // ""' "$D/o.json" | head -c 200)"
+      why="exists, sync status is '$reason' (not TSBApplySuccess) $msg. Is components.gitops.enabled true in the CP, and is the CP connected?"
     else why="cannot read: $(head -c 150 "$D/o.err" | tr '\n' ' ')"; fi
-    [ $(( $(date +%s) - start )) -ge "$PROPAGATION_TIMEOUT" ] && break
+    [ $(( $(date +%s) - PSTART )) -ge "$PROPAGATION_TIMEOUT" ] && break
     sleep 5
   done
-  if [ "$ok" = yes ]; then pass "propagation: $o applied to the Management Plane after $(( $(date +%s) - start ))s"; else fail "propagation: $o $why (waited ${PROPAGATION_TIMEOUT}s)"; fi
+  if [ "$ok" = yes ]; then pass "propagation: $o applied to the Management Plane (TSBApplySuccess) after $(( $(date +%s) - PSTART ))s"
+  else fail "propagation: $o $why (waited $(( $(date +%s) - PSTART ))s of ${PROPAGATION_TIMEOUT}s)"; fi
 done
 
 # ---------- 2. backend ----------
