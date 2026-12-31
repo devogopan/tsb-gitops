@@ -68,6 +68,9 @@ git diff                   # read what changed
 ```
 
 Commit and push the result. `./render.sh --check` shows a stale render without changing anything.
+Render again, then test, every time one of these changes: `environments/<env>/values.yaml`, `versions.yaml`, or the chart version.
+The result is in `manifests/` and `values/`. They stay in Git (Argo CD reads `manifests/`, and `values/` shows in `git diff` what the final values are).
+`./render.sh --all` replaces them in place, so nothing needs to be deleted first. An upgrade has no new render if both versions are listed in `versions.yaml`: only the Application path changes (section 7).
 To add a version: add it to `versions.yaml`, run `./render.sh --all`, commit.
 To add a cluster: copy `environments/in-cluster/` to `environments/<name>/` and change the values (cluster name, host, hub).
 

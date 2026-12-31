@@ -42,6 +42,10 @@ git diff                 # read it
 
 Commit and push. Run `./render.sh --check` before every push (it fails if a rendered file is out of date).
 
+Render again, then test, every time one of these changes: `environments/<env>/values.yaml`, `versions.yaml`, a file in `customizations/`, or the chart version.
+The result is in `manifests/` and `values/`. They stay in Git (Argo CD reads `manifests/`, and `values/` shows in `git diff` what the final values are).
+`./render.sh --all` replaces them in place, so nothing needs to be deleted first. An upgrade has no new render if both versions are listed in `versions.yaml`: only the Application path changes (section 7).
+
 What is rendered for each version (`manifests/in-cluster/<version>/`):
 
 | File | Sync wave |

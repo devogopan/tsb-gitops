@@ -13,9 +13,10 @@ images in the local registry, Vault (logins, signing), cert-manager, the PKI iss
 - `postflight/`: the check of the running MP. A CronJob runs it every hour, and a sync runs it at once (`install/INSTALL-MP.md`, section 5).
 - `../cp-install-argoCD-way/`: the Control Plane (cluster registration and key, CP values). It needs the MP INSTALLED and the prerequisites of `PREFLIGHT.md`.
 - `ROTATION.md`: how to rotate everything in Vault (passwords, certificates, X, Y, R, the reviewer token).
-- `PLAN.md`: the plan.
 
 The preflight Job fails (and the Argo CD sync with it) on any FAIL. A WARN does not fail it. Render, test and the sync of the MP are manual. The preflight is automatic.
+
+Rendering: `manifests/` and `values/` are generated and committed. After any change to a `values.yaml`, `versions.yaml`, a customization or a chart version, run `install/render.sh --all`, then `install/test.sh`, read `git diff`, commit and push. Argo CD applies only what is in Git. Do not edit the generated files by hand.
 
 ## Names
 The MP and the CP can run in the same cluster, so every name says which one it belongs to. Shared things have no prefix.

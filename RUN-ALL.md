@@ -28,7 +28,7 @@ argocd app list
 curl -s http://<vault-ip>:8200/v1/sys/health | jq '.initialized, .sealed'          # true, false
 ```
 
-Render and test the manifests, then push:
+Render and test the manifests, then push. After a change to a `values.yaml`, `versions.yaml` or a customization, first run `./render.sh --all` in the same folder (it replaces `manifests/` and `values/` in place), then `./test.sh`, read `git diff`, and commit the generated files too:
 
 ```bash
 (cd mp-install-argoCD-way/install && ./render.sh --check && ./test.sh --quick)

@@ -13,6 +13,8 @@ The Control Plane of a cluster. The MP is in `../mp-install-argoCD-way/`.
   `render.sh` and `test.sh`, the rendered manifests (the CRD, the operator, the ControlPlane CR), and `argocd/` (the AppProject `cp-install` and the Application `cp`, manual sync).
 - Certificates: none in Git. The Job takes the root R from Vault and the Elasticsearch CA from its TLS handshake at run time, and checks their SHA-256 fingerprints against the pins in `preflight/config.yaml`.
 
+Rendering: `manifests/` and `values/` are generated and committed. After any change to a `values.yaml`, `versions.yaml`, a customization or a chart version, run `install/render.sh --all`, then `install/test.sh`, read `git diff`, commit and push. Argo CD applies only what is in Git. Do not edit the generated files by hand.
+
 ## Needs
 - `../mp-install-argoCD-way/PREFLIGHT.md` done (cert-manager, ESO, the `vault-backend` store, issuers, images).
 - The MP INSTALLED and its postflight passing (`../mp-install-argoCD-way/install/INSTALL-MP.md`).
