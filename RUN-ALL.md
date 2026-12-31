@@ -160,8 +160,13 @@ curl -k -s https://zbin-0.aegle.info/ip --connect-to zbin-0.aegle.info:443:<t2-g
 
 Reverse order. Keeps kind, Postgres, ES, Argo CD, Vault and the registry. The images stay in the registry, so image-sync skips the copy.
 Nothing in this section is rehearsed on the lab. It removes every CRD of `tetrate.io` and `istio.io` and the Argo CD projects `tsb`, `mp-install-prereqs` and `cp-install`, so do not use it on a cluster that has other TSB or Istio installs.
+It will be good to delete all mutating/validating webhooks associated with TSB. Else most deployments and MP/CP CRs will stay back.
 
 ```bash
+
+k delete mutatingwebhookconfiguration xcp-edge-istio-system tsb-operator-control-plane-tier1 tsb-operator-control-plane-ingress tsb-operator-control-plane-egress tsb-operator-control-plane onboarding-operator istio-sidecar-injector-team-a-rev istio-sidecar-injector istio-sidecar-injector gateway-pod-xcp-edge-istio-system
+k delete validatingwebhookconfiguration istio-validator-istio-system istio-validator-team-a-rev-istio-system onboarding-operator tsb-gitops-direct-webhook tsb-gitops-webhook tsb-operator-control-plane tsb-operator-control-plane-egress tsb-operator-control-plane-ingress tsb-operator-control-plane-tier1 xcp-edge-istio-system
+
 # 6, 5: CP postflight and the test objects (cascade removes them, also the Tenant, Workspace and Group in TSB), then the CP
 argocd app delete cp-postflight --cascade -y
 kubectl delete ns cp-postflight tier2 app-httpbin --ignore-not-found
@@ -173,12 +178,17 @@ kubectl delete -f cp-install-argoCD-way/install/manifests/in-cluster/1.14.3005/ 
 argocd app delete cp-preflight --cascade -y
 kubectl -n istio-system delete externalsecret --all --ignore-not-found
 kubectl -n cp-preflight delete externalsecret --all --ignore-not-found
-kubectl delete ns cp-preflight --ignore-not-found
+kubectl delete ns cp-preflight xcp-multicluster --ignore-not-found
 kubectl -n istio-system delete secret cluster-service-account mp-certs es-certs --ignore-not-found
 curl -sk -u admin:<password> -X DELETE https://<envoy-ip>:8443/v2/organizations/tetrate/clusters/<CLUSTER_NAME>
 curl -sk -u admin:<password> -X DELETE https://<envoy-ip>:8443/v2/organizations/tetrate/serviceaccounts/auto-cluster-<CLUSTER_NAME>
 
 # 3, 2: MP postflight, then the MP
+k delete mutatingwebhookconfiguration tsb-operator-management-plane xcp-central-tsb
+k delete validatingwebhookconfiguration tsb-operator-management-plane xcp-central-tsb
+k delete validatingwebhookconfiguration cert-manager-webhook externalsecret-validate secretstore-validate tsb-mp-gitops-direct-webhook tsb-mp-gitops-webhook
+k delete mutatingwebhookconfiguration cert-manager-webhook
+
 argocd app delete mp-postflight --cascade -y
 kubectl delete ns mp-postflight --ignore-not-found
 kubectl -n tsb delete managementplane managementplane            # wait for the pods to go
