@@ -94,6 +94,22 @@ eq  "BACKUP_LIMIT_MB equals the volume size (Mi)"   "250" "$(yq_all 'select(.met
 eq  "the volume size"                               "250Mi" "$(yq_all 'select(.kind == "PersistentVolumeClaim") | .spec.resources.requests.storage')"
 
 /bin/rm -f "$OUT" "$J"
+section "6 cluster-health with OAP scaled to 0"
+CH=$(mktemp -d)
+kubectl kustomize $P 2>/dev/null | yq -N 'select(.kind == "Job" and .metadata.name == "cluster-health") | .spec.template.spec.containers[0].args[0]' > $CH/ch.sh
+awk '/^ *check_cp_connections\(\) \{/{f=1} f{print} f&&/^ *}$/{exit}' $CH/ch.sh > $CH/fn.sh
+yes "check_cp_connections is found in the script"   test -s $CH/fn.sh
+cat > $CH/cp.json <<'JSON'
+{"items":[{"status":{"components":{"oap":{"connected":false,"errorMessage":"No replicas configured for deployment oap-deployment","status":"FAILED"},"xcp":{"edge":{"connected":true}}},
+"managementPlaneConnection":{"connected":false},"telemetryStoreConnection":{"connected":false},"phase":"FAILED"}}]}
+JSON
+sed 's/"edge":{"connected":true/"edge":{"connected":false/' $CH/cp.json > $CH/cp-edge.json
+chrun() { { echo 'pass() { echo "PASS: $1"; }; warn() { echo "WARN: $1"; }; fail() { echo "FAIL: $1"; }; istrue() { [ "${1:-}" = "true" ]; }'; echo "D=$CH"; cat $CH/fn.sh; echo check_cp_connections; } > $CH/run.sh; cp $CH/$1 $CH/cr-controlplanes.json; env ALLOW_SCALED_DOWN=$2 CP_REQUIRE_MP_CONNECTION=true sh $CH/run.sh; }
+eq  "OAP at 0, ALLOW_SCALED_DOWN=true: no FAIL"     "0" "$(chrun cp.json true | grep -c '^FAIL')"
+eq  "OAP at 0, ALLOW_SCALED_DOWN=true: both connections are WARN" "2" "$(chrun cp.json true | grep -c '^WARN')"
+eq  "ALLOW_SCALED_DOWN=false: both connections FAIL" "2" "$(chrun cp.json false | grep -c '^FAIL')"
+eq  "XCP edge down: FAIL even with OAP at 0"        "3" "$(chrun cp-edge.json true | grep -c '^FAIL')"
+
 echo
 if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; exit 0; fi
 echo "$FAIL FAILED, $PASS passed"; exit 1

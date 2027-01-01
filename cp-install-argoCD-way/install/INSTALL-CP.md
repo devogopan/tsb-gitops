@@ -129,7 +129,7 @@ What the check Job reads (read-only, no Secret is read): the ControlPlane phase,
 the same as the `cp` Application), the connection to the Management Plane, the connection to the telemetry store, Deployments and pods in `istio-system`, the ExternalSecrets.
 A FAIL fails the Job. `./test.sh` checks that `EXPECTED_VERSION` is the version in `argocd/cp-application.yaml`: change both on an upgrade.
 
-With OAP scaled to 0 (lab), the component status of OAP makes the postflight FAIL. A lost telemetry store connection is only a WARN then.
+With OAP scaled to 0 (lab, `OAP_DEPLOYMENT`), the postflight does not FAIL for it: the phase FAILED, the OAP component, the lost `managementPlaneConnection` ("failed to fetch connection status for oap") and the telemetry store are WARN. The XCP edge must still be connected, and any other component not INSTALLED is still a FAIL. With one OAP replica everything is a FAIL again.
 
 ### Traffic test (a route and a backend from Git)
 

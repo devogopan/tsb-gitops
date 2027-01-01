@@ -18,25 +18,34 @@ echo "postflight $(date -u +%Y-%m-%dT%H:%M:%SZ) expected version $EXPECTED_VERSI
 
 # ---------- 1. ControlPlane ----------
 OAP_OFF=no
+oapr="$(kubectl -n "$NS" get deploy "${OAP_DEPLOYMENT:-oap-deployment}" -o jsonpath='{.spec.replicas}' 2>/dev/null)"
+[ "$oapr" = 0 ] && OAP_OFF=yes
 if kubectl -n "$NS" get controlplane "$CP_NAME" -o json > "$D/cp.json" 2>"$D/cp.err"; then
   phase="$(jq -r '.status.phase // "unknown"' "$D/cp.json")"
-  if [ "$phase" = "INSTALLED" ]; then pass "controlplane: phase INSTALLED"; else fail "controlplane: phase is $phase$(jq -r '[.status.conditions[]? | select(.status != "True") | "\(.type)=\(.status) \(.message // .reason // "")"] | join("; ") | if . == "" then "" else " (" + .[0:300] + ")" end' "$D/cp.json")"; fi
+  badlist="$(jq -r --arg off "$OAP_OFF" '[.status.components | paths(type == "object" and has("status")) as $p | {n: ($p | map(tostring) | join(".")), s: getpath($p).status} | select(.s != "INSTALLED") | select(($off == "yes" and (.n | test("^oap($|\\.)"))) | not) | "\(.n)=\(.s)"] | join(", ")' "$D/cp.json")"
+  oapbad="$(jq -r '[.status.components | paths(type == "object" and has("status")) as $p | select(($p | map(tostring) | join(".")) | test("^oap($|\\.)")) | select(getpath($p).status != "INSTALLED")] | length' "$D/cp.json" 2>/dev/null)"
+  if [ "$phase" = "INSTALLED" ]; then pass "controlplane: phase INSTALLED"
+  elif [ "$OAP_OFF" = yes ] && [ -z "$badlist" ]; then warn "controlplane: phase is $phase, only because OAP is scaled to 0 (every other component is INSTALLED)"
+  else fail "controlplane: phase is $phase$(jq -r '[.status.conditions[]? | select(.status != "True") | "\(.type)=\(.status) \(.message // .reason // "")"] | join("; ") | if . == "" then "" else " (" + .[0:300] + ")" end' "$D/cp.json")"; fi
   total="$(jq -r '[.status.components | .. | objects | select(has("status"))] | length' "$D/cp.json")"
-  badlist="$(jq -r '[.status.components | paths(type == "object" and has("status")) as $p | {n: ($p | map(tostring) | join(".")), s: getpath($p).status} | select(.s != "INSTALLED") | "\(.n)=\(.s)"] | join(", ")' "$D/cp.json")"
-  if [ "$total" -gt 0 ] && [ -z "$badlist" ]; then pass "controlplane: all $total components INSTALLED"; else fail "controlplane: components not INSTALLED: ${badlist:-none reported} (of $total)"; fi
-  ver="$(jq -r '.status.tsbVersion // "unknown"' "$D/cp.json")"
+  if [ "$OAP_OFF" = yes ] && [ "${oapbad:-0}" -gt 0 ] && [ -z "$badlist" ]; then warn "controlplane: OAP is not installed, ${OAP_DEPLOYMENT:-oap-deployment} is scaled to 0 (the other components are INSTALLED)"
+  elif [ "$total" -gt 0 ] && [ -z "$badlist" ]; then pass "controlplane: all $total components INSTALLED"; else fail "controlplane: components not INSTALLED: ${badlist:-none reported} (of $total)"; fi
+  # tsbVersion is missing from the status while the phase is FAILED: then the version of the wasmFetcher component says what runs
+  ver="$(jq -r '.status.tsbVersion // (if .status.components.wasmFetcher.version then "v" + .status.components.wasmFetcher.version else "unknown" end)' "$D/cp.json")"
   if [ "$ver" = "v$EXPECTED_VERSION" ]; then pass "controlplane: version $ver"; else fail "controlplane: version is $ver, expected v$EXPECTED_VERSION"; fi
 else
   fail "controlplane: cannot read $NS/$CP_NAME: $(head -c 200 "$D/cp.err" | tr '\n' ' ')"
 fi
 
 # ---------- 2. connections ----------
-oapr="$(kubectl -n "$NS" get deploy "$OAP_DEPLOYMENT" -o jsonpath='{.spec.replicas}' 2>/dev/null)"
-[ "$oapr" = 0 ] && OAP_OFF=yes
-mpc="$(jq -r '.status.managementPlaneConnection.connected // "unknown"' "$D/cp.json" 2>/dev/null)"
+edge="$(jq -r '.status.components.xcp.edge.connected | if . == null then "unknown" else tostring end' "$D/cp.json" 2>/dev/null)"
+if [ "$edge" = true ]; then pass "connection: the XCP edge is connected to the Management Plane"
+else fail "connection: the XCP edge is not connected to the Management Plane (connected=$edge)"; fi
+mpc="$(jq -r '.status.managementPlaneConnection.connected | if . == null then "unknown" else tostring end' "$D/cp.json" 2>/dev/null)"
 if [ "$mpc" = true ]; then pass "connection: the CP is connected to the Management Plane"
+elif [ "$OAP_OFF" = yes ] && [ "$edge" = true ]; then warn "connection: managementPlaneConnection is $mpc ($(jq -r '.status.managementPlaneConnection.errorMessage // ""' "$D/cp.json" 2>/dev/null | head -c 120)): $OAP_DEPLOYMENT is scaled to 0, and the XCP edge is connected"
 else fail "connection: the CP is not connected to the Management Plane (connected=$mpc: $(jq -r '.status.managementPlaneConnection.errorMessage // ""' "$D/cp.json" 2>/dev/null | head -c 200))"; fi
-tsc="$(jq -r '.status.telemetryStoreConnection.connected // "unknown"' "$D/cp.json" 2>/dev/null)"
+tsc="$(jq -r '.status.telemetryStoreConnection.connected | if . == null then "unknown" else tostring end' "$D/cp.json" 2>/dev/null)"
 if [ "$tsc" = true ]; then pass "connection: OAP is connected to the telemetry store"
 elif [ "$OAP_OFF" = yes ]; then warn "connection: telemetry store not connected (connected=$tsc), $OAP_DEPLOYMENT is scaled to 0"
 else fail "connection: OAP is not connected to the telemetry store (connected=$tsc)"; fi

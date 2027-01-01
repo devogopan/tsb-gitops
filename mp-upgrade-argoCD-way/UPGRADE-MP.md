@@ -65,7 +65,7 @@ Security: no Job has a permission on Secrets, none asks for a token, and the old
 Settings are in `preflight/clusters/in-cluster/config.yaml`. Check these first:
 
 - `version-skew-config`: `TSB_VERSION` is the target (1.14.3020). `MP_VERSION` and `CP_VERSIONS` are what runs now (1.14.3005). Each Job reads the real version and FAILS if it differs.
-- `cluster-health-config`: Postgres is the Service `postgres` in `datastores`. `ALLOW_SCALED_DOWN` is `true` for the lab (OAP at 0 replicas is a WARN). Elasticsearch is not checked (a WARN).
+- `cluster-health-config`: Postgres is the Service `postgres` in `datastores`. `ALLOW_SCALED_DOWN` is `true` for the lab: OAP at 0 replicas is a WARN, and so are the two connections the ControlPlane loses because of it (`managementPlaneConnection`, `telemetryStoreConnection`). The XCP edge must still be connected. Elasticsearch is not checked (a WARN).
 - `route-baseline-config`: `ROUTE_NAMESPACES` is `app-httpbin`.
 - `mp-upgrade-run`: `RUN_ID`. Change it to run all the steps again.
 
@@ -130,7 +130,7 @@ diff /tmp/secrets-before.txt /tmp/secrets-after.txt          # no output: no Sec
 ```
 
 What `mp-upgrade-postflight` checks: the MP phase, every component, and the version is `TARGET_VERSION`; the Deployments, pods and certificates in `tsb`; the issuers, the ClusterSecretStore and the ExternalSecrets;
-Vault and the front envoy (with its certificate chain); and that the ControlPlane on the cluster is connected to the MP (`CP_NAMESPACE` empty skips this). It is read-only and has no permission on Secrets,
+Vault and the front envoy (with its certificate chain); and that the ControlPlane on the cluster is connected to the MP (`CP_NAMESPACE` empty skips this). With OAP scaled to 0 (`OAP_DEPLOYMENT`, `CP_OAP_DEPLOYMENT` in its config) the MP phase, the OAP component and the lost `managementPlaneConnection` are WARN, not FAIL; the XCP edge stays a FAIL. It is read-only and has no permission on Secrets,
 so the comparison of the Secrets above stays by hand. It has no CronJob: the hourly check of an installed MP is the install's `mp-postflight`. It runs at every sync.
 
 In `preflight/clusters/in-cluster/config.yaml` set `MP_VERSION` to 1.14.3020 (and `CP_VERSIONS` after the CP is upgraded), and `TSB_VERSION` to the next target.

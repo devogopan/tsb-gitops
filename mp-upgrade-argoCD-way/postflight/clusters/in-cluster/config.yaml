@@ -11,6 +11,8 @@ data:
   MP_NAME: "managementplane"
   CP_NAMESPACE: "istio-system"
   CP_NAME: "controlplane"
+  OAP_DEPLOYMENT: "oap"                           # in MP_NAMESPACE. Scaled to 0: the MP phase and the OAP component are WARN, not FAIL
+  CP_OAP_DEPLOYMENT: "oap-deployment"             # in CP_NAMESPACE. Scaled to 0: the lost OAP connections are WARN, not FAIL
   CP_REQUIRE_CONNECTED: "true"                    # FAIL when the ControlPlane is not connected to the MP
   ISSUERS: "vault-tsb-certs vault-istio-ca"
   ESO_STORE: "vault-backend"

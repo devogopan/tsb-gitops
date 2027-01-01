@@ -108,7 +108,7 @@ kubectl -n mp-postflight logs job/mp-postflight-now
 kubectl -n mp-postflight get cm mp-postflight-last -o yaml | yq '.data'              # result, failures, warnings
 ```
 
-Pass when `RESULT: pass`. With OAP off it fails on the Deployments and components, and each FAIL names them (`=== FAILED (n) ===`).
+Pass when `RESULT: pass`. With OAP scaled to 0 (`OAP_DEPLOYMENT` in `postflight/config.yaml`) the phase and the OAP component are WARN, not FAIL, as long as every other component is INSTALLED. Any other FAIL names what failed (`=== FAILED (n) ===`).
 
 ## 4. CP preflight
 
@@ -146,7 +146,7 @@ kubectl -n istio-system get controlplane controlplane -o yaml | yq '.status'    
 curl -sk -u admin:<password> https://<envoy-ip>:8443/v2/organizations/tetrate/clusters/<CLUSTER_NAME> | jq '.state'
 ```
 
-With OAP off, the telemetry store connection stays not connected and the phase may stay short of INSTALLED.
+With OAP scaled to 0, the phase FAILED, the lost `managementPlaneConnection` and the telemetry store are WARN, not FAIL. The XCP edge connection stays a FAIL: it is the real link to the MP.
 
 ## 6. CP postflight and traffic test
 

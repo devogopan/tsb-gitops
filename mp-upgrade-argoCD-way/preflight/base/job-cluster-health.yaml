@@ -197,9 +197,16 @@ spec:
                 [ -s "$f" ] || return
                 e="$(jq -r '.items[0].status.components.xcp.edge.connected | if . == null then "missing" else tostring end' "$f")"
                 if [ "$e" = "true" ]; then pass "control plane: XCP edge is connected to the management plane"; else fail "control plane: XCP edge connected is '$e'"; fi
+                # OAP scaled to 0 (ALLOW_SCALED_DOWN=true): the CR reports "No replicas configured" for the oap component, and both
+                # connections below are lost because of it. The XCP edge above is the real link to the management plane, and it stays strict.
+                oapoff=no
+                if istrue "$ALLOW_SCALED_DOWN"; then
+                  case "$(jq -r '.items[0].status.components.oap.errorMessage // ""' "$f")" in "No replicas configured"*) oapoff=yes ;; esac
+                fi
                 for k in managementPlaneConnection telemetryStoreConnection; do
                   c="$(jq -r --arg k "$k" '.items[0].status[$k].connected | if . == null then "missing" else tostring end' "$f")"
                   if [ "$c" = "true" ]; then pass "control plane: $k connected"
+                  elif [ "$oapoff" = yes ] && [ "$e" = "true" ]; then warn "control plane: $k connected is '$c' because OAP is scaled to 0 (the XCP edge is connected)"
                   elif istrue "${CP_REQUIRE_MP_CONNECTION:-false}"; then fail "control plane: $k connected is '$c'"
                   else warn "control plane: $k connected is '$c' (not required by config)"; fi
                 done

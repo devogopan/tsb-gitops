@@ -9,6 +9,7 @@ data:
   EXPECTED_VERSION: "1.14.3005"
   MP_NAMESPACE: "tsb"
   MP_NAME: "managementplane"
+  OAP_DEPLOYMENT: "oap"                           # when this Deployment is scaled to 0, the OAP component and the phase it causes are only a WARN
   ISSUERS: "vault-tsb-certs vault-istio-ca"
   ESO_STORE: "vault-backend"
   VAULT_ADDR: "http://172.18.0.4:8200"           # as the pods see it

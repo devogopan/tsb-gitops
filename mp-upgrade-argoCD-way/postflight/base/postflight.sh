@@ -6,7 +6,8 @@
 #   4 issuers and ESO   ClusterIssuers and the ClusterSecretStore are Ready, the ExternalSecrets of tsb are synced
 #   5 vault             reachable, unsealed
 #   6 front envoy       answers over TLS and its certificate chain verifies against the public certificate of Y
-#   7 controlplane      (when CP_NAMESPACE is set) the ControlPlane on this cluster is connected to the MP
+#   7 controlplane      (when CP_NAMESPACE is set) the XCP edge of the ControlPlane on this cluster is connected to the MP
+# OAP scaled to 0 (OAP_DEPLOYMENT, CP_OAP_DEPLOYMENT): the phase FAILED and the lost OAP connections are WARN, not FAIL. The XCP edge stays a FAIL.
 # It does not depend on the install: no mp-postflight, no install Application. It works on a cluster where TSB was installed by hand.
 # SECURITY: it never reads a Secret, never gets a Vault token and never prints a value. It reads status only.
 # PASS / WARN / FAIL lines. The result goes to ConfigMap mp-upgrade-postflight-last. Exit 1 on any FAIL.
@@ -22,12 +23,19 @@ command -v openssl >/dev/null 2>&1 || apk add --no-cache openssl >/dev/null 2>&1
 echo "postflight $(date -u +%Y-%m-%dT%H:%M:%SZ) target version $TARGET_VERSION"
 
 # ---------- 1. ManagementPlane ----------
+OAP_OFF=no
+oapr="$(kubectl -n "$NS" get deploy "${OAP_DEPLOYMENT:-oap}" -o jsonpath='{.spec.replicas}' 2>/dev/null)"
+[ "$oapr" = 0 ] && OAP_OFF=yes
 if kubectl -n "$NS" get managementplane "$MP_NAME" -o json > "$D/mp.json" 2>"$D/mp.err"; then
   phase="$(jq -r '.status.phase // "unknown"' "$D/mp.json")"
-  if [ "$phase" = "INSTALLED" ]; then pass "managementplane: phase INSTALLED"; else fail "managementplane: phase is $phase$(jq -r '[.status.conditions[]? | select(.status != "True") | "\(.type)=\(.status) \(.message // .reason // "")"] | join("; ") | if . == "" then "" else " (" + .[0:300] + ")" end' "$D/mp.json")"; fi
+  badlist="$(jq -r --arg off "$OAP_OFF" '[.status.components | paths(type == "object" and has("status")) as $p | {n: ($p | map(tostring) | join(".")), s: getpath($p).status} | select(.s != "INSTALLED") | select(($off == "yes" and (.n | test("^oap($|\\.)"))) | not) | "\(.n)=\(.s)"] | join(", ")' "$D/mp.json")"
+  oapbad="$(jq -r '[.status.components | paths(type == "object" and has("status")) as $p | select(($p | map(tostring) | join(".")) | test("^oap($|\\.)")) | select(getpath($p).status != "INSTALLED")] | length' "$D/mp.json" 2>/dev/null)"
+  if [ "$phase" = "INSTALLED" ]; then pass "managementplane: phase INSTALLED"
+  elif [ "$OAP_OFF" = yes ] && [ -z "$badlist" ]; then warn "managementplane: phase is $phase, only because OAP is scaled to 0 (every other component is INSTALLED)"
+  else fail "managementplane: phase is $phase$(jq -r '[.status.conditions[]? | select(.status != "True") | "\(.type)=\(.status) \(.message // .reason // "")"] | join("; ") | if . == "" then "" else " (" + .[0:300] + ")" end' "$D/mp.json")"; fi
   total="$(jq -r '[.status.components | .. | objects | select(has("status"))] | length' "$D/mp.json")"
-  badlist="$(jq -r '[.status.components | paths(type == "object" and has("status")) as $p | {n: ($p | map(tostring) | join(".")), s: getpath($p).status} | select(.s != "INSTALLED") | "\(.n)=\(.s)"] | join(", ")' "$D/mp.json")"
-  if [ "$total" -gt 0 ] && [ -z "$badlist" ]; then pass "managementplane: all $total components INSTALLED"; else fail "managementplane: components not INSTALLED: ${badlist:-none reported} (of $total)"; fi
+  if [ "$OAP_OFF" = yes ] && [ "${oapbad:-0}" -gt 0 ] && [ -z "$badlist" ]; then warn "managementplane: OAP is not installed, ${OAP_DEPLOYMENT:-oap} is scaled to 0 (the other components are INSTALLED)"
+  elif [ "$total" -gt 0 ] && [ -z "$badlist" ]; then pass "managementplane: all $total components INSTALLED"; else fail "managementplane: components not INSTALLED: ${badlist:-none reported} (of $total)"; fi
   ver="$(jq -r '.status.tsbVersion // "unknown"' "$D/mp.json")"
   if [ "$ver" = "v$TARGET_VERSION" ]; then pass "managementplane: version $ver"; else fail "managementplane: version is $ver, expected v$TARGET_VERSION (the upgrade did not take effect, or is not finished)"; fi
 else
@@ -100,10 +108,16 @@ fi
 if [ -n "${CP_NAMESPACE:-}" ]; then
   if kubectl -n "$CP_NAMESPACE" get controlplane "$CP_NAME" -o json > "$D/cp.json" 2>"$D/cp.err"; then
     cphase="$(jq -r '.status.phase // "unknown"' "$D/cp.json")"
-    conn="$(jq -r '.status.managementPlaneConnection.connected // "unknown"' "$D/cp.json")"
-    if [ "$conn" = "true" ]; then pass "controlplane: $CP_NAMESPACE/$CP_NAME is connected to the MP (phase $cphase)"
-    elif [ "${CP_REQUIRE_CONNECTED:-true}" = "true" ]; then fail "controlplane: $CP_NAMESPACE/$CP_NAME is not connected to the MP (connected=$conn, phase $cphase)"
-    else warn "controlplane: $CP_NAMESPACE/$CP_NAME connected=$conn (phase $cphase)"; fi
+    conn="$(jq -r '.status.managementPlaneConnection.connected | if . == null then "unknown" else tostring end' "$D/cp.json")"
+    edge="$(jq -r '.status.components.xcp.edge.connected | if . == null then "unknown" else tostring end' "$D/cp.json")"
+    cpoap="$(kubectl -n "$CP_NAMESPACE" get deploy "${CP_OAP_DEPLOYMENT:-oap-deployment}" -o jsonpath='{.spec.replicas}' 2>/dev/null)"
+    if [ "$edge" = true ]; then pass "controlplane: the XCP edge of $CP_NAMESPACE/$CP_NAME is connected to the MP"
+    elif [ "${CP_REQUIRE_CONNECTED:-true}" = "true" ]; then fail "controlplane: the XCP edge of $CP_NAMESPACE/$CP_NAME is not connected to the MP (connected=$edge)"
+    else warn "controlplane: XCP edge connected=$edge"; fi
+    if [ "$conn" = "true" ]; then pass "controlplane: managementPlaneConnection connected (phase $cphase)"
+    elif [ "$cpoap" = 0 ] && [ "$edge" = true ]; then warn "controlplane: managementPlaneConnection is $conn, ${CP_OAP_DEPLOYMENT:-oap-deployment} is scaled to 0 and the XCP edge is connected (phase $cphase)"
+    elif [ "${CP_REQUIRE_CONNECTED:-true}" = "true" ]; then fail "controlplane: managementPlaneConnection is $conn (phase $cphase)"
+    else warn "controlplane: managementPlaneConnection is $conn (phase $cphase)"; fi
   else
     fail "controlplane: cannot read $CP_NAMESPACE/$CP_NAME: $(head -c 200 "$D/cp.err" | tr '\n' ' ')"
   fi

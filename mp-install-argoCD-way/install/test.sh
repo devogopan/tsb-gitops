@@ -291,6 +291,46 @@ for f in ../root-application.yaml argocd/mp-application.yaml ../postflight/appli
   yes "$n: label stage is preflight, install or postflight" sh -c "yq -r '.metadata.labels[\"tetrate.io/stage\"]' $f | grep -Eqx 'preflight|install|postflight'"
 done
 
+# OAP scaled to 0: the scripts run against a stub kubectl that returns the status of a real CP (phase FAILED, oap "No replicas configured", both OAP connections false, XCP edge connected)
+OAPDIR=$(mktemp -d); mkdir -p $OAPDIR/bin
+cat > $OAPDIR/cp.json <<'JSON'
+{"status":{"components":{"collector":{"connected":true,"status":"INSTALLED"},"istio":{"istiod":[{"status":"INSTALLED"}]},
+"oap":{"connected":false,"errorMessage":"No replicas configured for deployment oap-deployment","status":"FAILED"},
+"onboarding":{"operator":{"status":"INSTALLED","version":"1.14.3005"}},"wasmFetcher":{"status":"INSTALLED","version":"1.14.3005"},
+"xcp":{"edge":{"connected":true,"status":"INSTALLED"},"operator":{"status":"INSTALLED"}}},
+"managementPlaneConnection":{"connected":false,"errorMessage":"failed to fetch connection status for oap"},"phase":"FAILED","telemetryStoreConnection":{"connected":false}}}
+JSON
+sed 's/"edge":{"connected":true/"edge":{"connected":false/' $OAPDIR/cp.json > $OAPDIR/cp-edge.json
+sed 's/"wasmFetcher":{"status":"INSTALLED"/"wasmFetcher":{"status":"FAILED"/' $OAPDIR/cp.json > $OAPDIR/cp-wasm.json
+echo '{"status":{"phase":"FAILED","tsbVersion":"v1.14.3005","components":{"oap":{"status":"FAILED"},"apiServer":{"status":"INSTALLED"}}}}' > $OAPDIR/mp.json
+sed 's/"apiServer":{"status":"INSTALLED"/"apiServer":{"status":"FAILED"/' $OAPDIR/mp.json > $OAPDIR/mp-api.json
+cat > $OAPDIR/bin/kubectl <<STUB
+#!/bin/sh
+case "\$*" in
+  *"get deploy oap-deployment"*|*"get deploy oap "*) echo "\${OAP_REPLICAS:-0}";;
+  *"get controlplane"*) cat $OAPDIR/\${CPFILE:-cp.json};;
+  *"get managementplane"*) cat $OAPDIR/\${MPFILE:-mp.json};;
+  *"get deploy -o json"*) echo '{"items":[{"metadata":{"name":"a"},"spec":{"replicas":1},"status":{"readyReplicas":1}},{"metadata":{"name":"oap"},"spec":{"replicas":0}}]}';;
+  *"get pods"*) echo '{"items":[]}';;
+  *"get externalsecret"*) echo '{"items":[{"metadata":{"name":"x"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}';;
+  *"get certificate"*) echo '{"items":[{"metadata":{"name":"c"},"status":{"conditions":[{"type":"Ready","status":"True"}],"notAfter":"2099-01-01T00:00:00Z"}}]}';;
+  *"get clusterissuer"*|*"get clustersecretstore"*) echo True;;
+  *) exit 0;;
+esac
+STUB
+printf '#!/bin/sh\ncase "$*" in *"-w"*) printf 200;; *) echo;; esac\n' > $OAPDIR/bin/curl
+chmod +x $OAPDIR/bin/kubectl $OAPDIR/bin/curl
+oaprun() { env PATH=$OAPDIR/bin:$PATH NS=tsb MP_NAMESPACE=tsb MP_NAME=managementplane OAP_DEPLOYMENT=oap EXPECTED_VERSION=1.14.3005 TARGET_VERSION=1.14.3005 RESTART_WARN=5 EXPIRY_WARN_DAYS=15 ISSUERS=x ESO_STORE=x VAULT_ADDR=http://v ENVOY_ADDR=e:1 CP_REQUIRE_CONNECTED=true "$@" sh $PF/postflight.sh 2>&1; }
+
+section "10 OAP scaled to 0"
+o="$(oaprun)"
+eq  "OAP at 0: no FAIL about the managementplane"   "0" "$(printf '%s\n' "$o" | grep -c '^FAIL: managementplane')"
+yes "OAP at 0: the phase is a WARN that says why"   sh -c "printf '%s\n' \"\$0\" | grep -q '^WARN: managementplane: phase is FAILED, only because OAP'" "$o"
+o="$(OAP_REPLICAS=1 oaprun)"
+eq  "OAP at 1: the phase and the component FAIL"    "2" "$(printf '%s\n' "$o" | grep -c '^FAIL: managementplane')"
+o="$(MPFILE=mp-api.json oaprun)"
+yes "OAP at 0, another component failed: still a FAIL" sh -c "printf '%s\n' \"\$0\" | grep -q '^FAIL: managementplane: components not INSTALLED: apiServer'" "$o"
+
 echo
 if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; exit 0; fi
 echo "$FAIL FAILED, $PASS passed"; exit 1
