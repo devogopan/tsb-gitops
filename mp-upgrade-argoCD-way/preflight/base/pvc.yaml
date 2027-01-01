@@ -3,6 +3,8 @@
 #
 # SIZE: 250Mi is a demo size. On kind (local-path storage) the size is NOT enforced: the volume is a folder on the node's disk.
 # The Jobs enforce the limit themselves (BACKUP_LIMIT_MB in their configs, keep it equal to this size).
+# WAVE 3, the wave of backup-postgres (the first Job that mounts it). Not earlier: on kind the volume stays Pending until a pod mounts it,
+# Argo CD shows a Pending volume as Progressing and waits for it, so a volume in an earlier wave than its first Job stops the sync for ever.
 # ACCESS: ReadWriteOnce. The Jobs run one after the other (sync waves), so one claim is enough.
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -11,6 +13,7 @@ metadata:
   namespace: mp-upgrade-preflight
   annotations:
     argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    argocd.argoproj.io/sync-wave: "3"
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:

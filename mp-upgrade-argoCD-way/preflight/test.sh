@@ -53,6 +53,9 @@ for s in $STEPS; do
   exp=$((exp+1))
 done
 
+section "2b the volume is not waited for before its first Job"
+eq  "the volume is in the wave of the first Job that mounts it (a Pending volume is Progressing, and it binds only when a pod mounts it)" "$(yq_all 'select(.kind == "Job") | select(.spec.template.spec.volumes[].persistentVolumeClaim.claimName == "mp-upgrade-backups") | .metadata.annotations["argocd.argoproj.io/sync-wave"]' | grep -v '^---$' | sort -n | head -1)" "$(yq_all 'select(.kind == "PersistentVolumeClaim") | .metadata.annotations["argocd.argoproj.io/sync-wave"]')"
+
 section "3 security"
 KINDS=$(yq_all '[.kind] | .[0]' | grep -v '^---$' | sort -u)
 for k in $(yq_all 'select(.kind != "Namespace") | .kind' | grep -v '^---$' | sort -u); do
