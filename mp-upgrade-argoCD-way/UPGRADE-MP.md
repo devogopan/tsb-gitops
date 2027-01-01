@@ -84,6 +84,27 @@ Pass when every step says `success`. Fix a FAIL, and sync again (the Jobs are re
 The backups are on the volume `mp-upgrade-backups` (250Mi). On kind it is a folder on the node disk: it protects against a Postgres volume problem, not against losing the node.
 `KEEP_BACKUPS` keeps the newest 5 dumps. Copy the dump out of the cluster before the upgrade if you want it elsewhere. A restore is not automated (`pg_restore` by hand).
 
+### Look at the backups
+
+Nothing in the repo keeps a pod running on the volume. Start one by hand when you want to look, and delete it after. It mounts the volume read-only, has no service account token, and is not in Git (Argo CD does not touch it).
+
+```bash
+kubectl -n mp-upgrade-preflight run backups-ls --restart=Never --image=docker.io/alpine/k8s:1.34.13 --overrides='{"spec":{"automountServiceAccountToken":false,"containers":[{"name":"backups-ls","image":"docker.io/alpine/k8s:1.34.13","command":["sleep","3600"],"volumeMounts":[{"name":"b","mountPath":"/backups","readOnly":true}]}],"volumes":[{"name":"b","persistentVolumeClaim":{"claimName":"mp-upgrade-backups","readOnly":true}}]}}'
+kubectl -n mp-upgrade-preflight wait --for=condition=Ready pod/backups-ls --timeout=60s
+kubectl -n mp-upgrade-preflight exec backups-ls -- ls -lh /backups/postgres /backups/k8s /backups/routes
+kubectl -n mp-upgrade-preflight exec backups-ls -- sh -c 'cd /backups/postgres && sha256sum -c *.sha256'          # the dumps still match their checksums
+kubectl -n mp-upgrade-preflight delete pod backups-ls
+```
+
+| Folder | What |
+|---|---|
+| `/backups/postgres` | `<db>-<RUN_ID>-<time>.sql.gz` and its `.sha256` (the newest 5) |
+| `/backups/k8s` | `k8s-<cluster>-<RUN_ID>-<time>.tar.gz`, the Tetrate, Istio, ESO and cert-manager objects as JSON |
+| `/backups/routes` | the route baselines, one CSV and one log per run |
+
+The volume is `ReadWriteOnce`: on a one-node cluster the pod can mount it while a Job does, on a bigger one it must land on the same node, or wait until the Job is done.
+The dump is the whole TSB database, with its data: keep the copy you take out of the cluster as private as the database itself, and do not commit it.
+
 Record the Secrets, to show after the upgrade that nothing touched them (this is by hand, with your own rights):
 
 ```bash
