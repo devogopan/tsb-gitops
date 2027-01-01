@@ -1,0 +1,31 @@
+# The check after an MP upgrade. ONE Application, manual sync. Apply by hand, then sync after the MP is upgraded:
+#   kubectl -n argocd apply -f mp-upgrade-argoCD-way/appproject.yaml          (once, shared with the preflight)
+#   kubectl -n argocd apply -f mp-upgrade-argoCD-way/postflight/clusters/in-cluster/application.yaml
+#   argocd app sync mp-upgrade-postflight-in-cluster
+# Set TARGET_VERSION in config.yaml (this folder) first. Every sync runs the check again.
+# Read the result: kubectl -n mp-upgrade-postflight logs job/mp-upgrade-postflight
+#                  kubectl -n mp-upgrade-postflight get cm mp-upgrade-postflight-last -o yaml
+# It needs nothing of the install: it works on a cluster where TSB was installed by hand.
+# Another cluster: copy this folder (clusters/<name>), set its name below, and destination.name to the cluster name in Argo CD (instead of server).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mp-upgrade-postflight-in-cluster
+  namespace: argocd
+  labels:
+    tetrate.io/flow: upgrade
+    tetrate.io/plane: mp
+    tetrate.io/stage: postflight
+spec:
+  project: mp-upgrade
+  source:
+    repoURL: git@github.com:devogopan/tsb-gitops.git
+    targetRevision: main
+    path: mp-upgrade-argoCD-way/postflight/clusters/in-cluster
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: mp-upgrade-postflight
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true

@@ -204,6 +204,16 @@ no  "the script never reads a Secret"               grep -Eq 'get secret|get sec
 yes "the script sends the request with --connect-to" grep -q -- '--connect-to' $TT/traffic.sh
 eq  "TEST_HOST is the host of the Gateway"          "$(yq -r '.data.TEST_HOST' $TT/check-config.yaml)" "$(yq -r 'select(.kind == "Gateway") | .spec.servers[0].hosts[0]' $TT/13-istio-gateway.yaml | grep -v "^---$" | cut -d/ -f2)"
 
+# ---------------------------------------------------------------------------------------------------------------------
+section "9 labels (filter: argocd app list -l tetrate.io/flow=install)"
+for f in ../preflight/application.yaml argocd/cp-application.yaml ../postflight/application.yaml; do
+  [ -f "$f" ] || { bad "$f: Application file not found"; continue; }
+  n=$(yq -r 'select(.kind == "Application") | .metadata.name' "$f")
+  eq  "$n: label flow"   "install" "$(yq -r '.metadata.labels["tetrate.io/flow"]' "$f")"
+  yes "$n: label plane is cp"  sh -c "yq -r '.metadata.labels[\"tetrate.io/plane\"]' $f | grep -Eqx 'cp'"
+  yes "$n: label stage is preflight, install or postflight" sh -c "yq -r '.metadata.labels[\"tetrate.io/stage\"]' $f | grep -Eqx 'preflight|install|postflight'"
+done
+
 echo
 if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; exit 0; fi
 echo "$FAIL FAILED, $PASS passed"; exit 1

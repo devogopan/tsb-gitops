@@ -1,5 +1,8 @@
 # MP upgrade, Argo CD way
 
+> Two upgrade flows are in this folder. This README is the Helm-based one (`environments/`, `active.yaml`). For an MP installed by `mp-install-argoCD-way/` (rendered manifests, no Helm),
+> the checks, backups and steps are in `UPGRADE-MP.md` and `preflight/`.
+
 Every TSB version you may run or roll back to is **rendered ahead of time** into plain YAML and committed. Which version a cluster
 runs is **one line in one file**. Argo CD applies the folder that line points at. Argo CD never runs Helm, so Helm's `lookup()`
 cannot overwrite the Secrets, and every upgrade and rollback is reviewed as a Git diff.

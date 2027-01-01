@@ -11,6 +11,7 @@ images in the local registry, Vault (logins, signing), cert-manager, the PKI iss
 - `install/`: everything for the MP install: `INSTALL-MP.md` (the steps), render scripts, values, rendered manifests (with the CRD), the ExternalSecrets of the MP and the `mp` Application (manual sync).
 - `root-application.yaml`: the one Application to apply for the preflight. It installs the prerequisites, the MP Secrets and the check in sync waves, and stops there.
 - `postflight/`: the check of the running MP. A CronJob runs it every hour, and a sync runs it at once (`install/INSTALL-MP.md`, section 5).
+- Upgrade: not in this folder. `../mp-upgrade-argoCD-way/UPGRADE-MP.md` (checks, backups, the steps).
 - `../cp-install-argoCD-way/`: the Control Plane (cluster registration and key, CP values). It needs the MP INSTALLED and the prerequisites of `PREFLIGHT.md`.
 - `ROTATION.md`: how to rotate everything in Vault (passwords, certificates, X, Y, R, the reviewer token).
 

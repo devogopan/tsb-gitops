@@ -12,6 +12,10 @@ kind: Application
 metadata:
   name: cp-postflight
   namespace: argocd
+  labels:
+    tetrate.io/flow: install
+    tetrate.io/plane: cp
+    tetrate.io/stage: postflight
 spec:
   project: tsb
   source:

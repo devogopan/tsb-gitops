@@ -11,6 +11,10 @@ kind: Application
 metadata:
   name: prereqs-root
   namespace: argocd
+  labels:
+    tetrate.io/flow: install
+    tetrate.io/plane: prereqs
+    tetrate.io/stage: preflight
 spec:
   project: mp-install-prereqs
   source:

@@ -1,0 +1,33 @@
+# The Argo CD project of the MP upgrade checks (preflight/ and postflight/). Its own project: nothing of the installs (mp-install-prereqs, cp-install, tsb) is shared with it.
+# Apply by hand once, before the Application:  kubectl -n argocd apply -f mp-upgrade-argoCD-way/appproject.yaml
+# Not managed by any Application (a bad edit must not lock Argo CD out of its own fix).
+#
+# What it allows, and nothing more: the objects of preflight/base and postflight/base (ServiceAccount, ConfigMap, PersistentVolumeClaim, Role, RoleBinding, Job, and
+# the Namespace, ClusterRole and ClusterRoleBinding of the checks). No Secret, and none of the Tetrate, Istio, ESO or cert-manager kinds.
+# Another cluster: add its server (or name) and the same namespaces to destinations.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: mp-upgrade
+  namespace: argocd
+spec:
+  description: Checks and backups before an MP upgrade
+  sourceRepos:
+    - git@github.com:devogopan/tsb-gitops.git
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: mp-upgrade-preflight}   # the Jobs, the backup volume, their ServiceAccounts
+    - {server: https://kubernetes.default.svc, namespace: mp-upgrade-postflight}  # the Job and the ServiceAccount of the check after the upgrade
+    - {server: https://kubernetes.default.svc, namespace: tsb}                    # read-only Roles of the checks
+    - {server: https://kubernetes.default.svc, namespace: istio-system}           # read-only Roles of the checks
+    - {server: https://kubernetes.default.svc, namespace: datastores}             # the Role that lets backup-postgres reach the Postgres pod
+  clusterResourceWhitelist:
+    - {group: "", kind: Namespace}
+    - {group: rbac.authorization.k8s.io, kind: ClusterRole}
+    - {group: rbac.authorization.k8s.io, kind: ClusterRoleBinding}
+  namespaceResourceWhitelist:
+    - {group: "", kind: ServiceAccount}
+    - {group: "", kind: ConfigMap}
+    - {group: "", kind: PersistentVolumeClaim}
+    - {group: rbac.authorization.k8s.io, kind: Role}
+    - {group: rbac.authorization.k8s.io, kind: RoleBinding}
+    - {group: batch, kind: Job}

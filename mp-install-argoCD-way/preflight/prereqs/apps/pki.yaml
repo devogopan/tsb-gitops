@@ -5,6 +5,10 @@ kind: Application
 metadata:
   name: pki
   namespace: argocd
+  labels:
+    tetrate.io/flow: install
+    tetrate.io/plane: prereqs
+    tetrate.io/stage: preflight
   annotations:
     argocd.argoproj.io/sync-wave: "1"
 spec:

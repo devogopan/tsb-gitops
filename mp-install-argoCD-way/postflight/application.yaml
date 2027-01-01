@@ -10,6 +10,10 @@ kind: Application
 metadata:
   name: mp-postflight
   namespace: argocd
+  labels:
+    tetrate.io/flow: install
+    tetrate.io/plane: mp
+    tetrate.io/stage: postflight
 spec:
   project: tsb
   source:

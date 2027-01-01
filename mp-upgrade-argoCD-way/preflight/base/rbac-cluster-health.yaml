@@ -1,0 +1,166 @@
+# cluster-health: read-only, with a ClusterRole for nodes and StorageClasses.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mp-upgrade-cluster-health
+  namespace: mp-upgrade-preflight
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mp-upgrade-cluster-health-evidence
+  namespace: mp-upgrade-preflight
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - create
+  - update
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mp-upgrade-cluster-health-evidence
+  namespace: mp-upgrade-preflight
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mp-upgrade-cluster-health-evidence
+subjects:
+- kind: ServiceAccount
+  name: mp-upgrade-cluster-health
+  namespace: mp-upgrade-preflight
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mp-upgrade-cluster-health
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - storage.k8s.io
+  resources:
+  - storageclasses
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - discovery.k8s.io
+  resources:
+  - endpointslices
+  verbs:
+  - get
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mp-upgrade-cluster-health
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mp-upgrade-cluster-health
+subjects:
+- kind: ServiceAccount
+  name: mp-upgrade-cluster-health
+  namespace: mp-upgrade-preflight
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mp-upgrade-cluster-health-reader
+  namespace: tsb
+rules:
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - statefulsets
+  - daemonsets
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  - services
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - install.tetrate.io
+  resources:
+  - managementplanes
+  verbs:
+  - get
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mp-upgrade-cluster-health-reader
+  namespace: tsb
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mp-upgrade-cluster-health-reader
+subjects:
+- kind: ServiceAccount
+  name: mp-upgrade-cluster-health
+  namespace: mp-upgrade-preflight
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mp-upgrade-cluster-health-reader
+  namespace: istio-system
+rules:
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - statefulsets
+  - daemonsets
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  - services
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - install.tetrate.io
+  resources:
+  - controlplanes
+  verbs:
+  - get
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mp-upgrade-cluster-health-reader
+  namespace: istio-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mp-upgrade-cluster-health-reader
+subjects:
+- kind: ServiceAccount
+  name: mp-upgrade-cluster-health
+  namespace: mp-upgrade-preflight

@@ -1,0 +1,18 @@
+# One small backup volume. backup-postgres, backup-k8s-objects and route-baseline mount it at /backups.
+# Argo CD must never prune or delete it: it holds the backups.
+#
+# SIZE: 250Mi is a demo size. On kind (local-path storage) the size is NOT enforced: the volume is a folder on the node's disk.
+# The Jobs enforce the limit themselves (BACKUP_LIMIT_MB in their configs, keep it equal to this size).
+# ACCESS: ReadWriteOnce. The Jobs run one after the other (sync waves), so one claim is enough.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mp-upgrade-backups
+  namespace: mp-upgrade-preflight
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 250Mi

@@ -1,0 +1,20 @@
+# Settings of the check after the upgrade, for this cluster.
+# TARGET_VERSION is the version the MP was upgraded to. CP_NAMESPACE empty = there is no ControlPlane on this cluster to check.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mp-upgrade-postflight-config
+  namespace: mp-upgrade-postflight
+data:
+  TARGET_VERSION: "1.14.3020"
+  MP_NAMESPACE: "tsb"
+  MP_NAME: "managementplane"
+  CP_NAMESPACE: "istio-system"
+  CP_NAME: "controlplane"
+  CP_REQUIRE_CONNECTED: "true"                    # FAIL when the ControlPlane is not connected to the MP
+  ISSUERS: "vault-tsb-certs vault-istio-ca"
+  ESO_STORE: "vault-backend"
+  VAULT_ADDR: "http://172.18.0.4:8200"            # as the pods see it
+  ENVOY_ADDR: "envoy.tsb.svc.cluster.local:8443"  # the front envoy, through the Service
+  RESTART_WARN: "5"
+  EXPIRY_WARN_DAYS: "15"

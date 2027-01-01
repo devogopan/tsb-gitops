@@ -1,0 +1,114 @@
+# Settings of the upgrade checks of ONE cluster. The folder name is the cluster (its name in Argo CD: `argocd cluster list`, the local one is in-cluster).
+# To add a cluster: copy this folder, rename it, change CLUSTER_NAME and the versions here, and the name and destination in application.yaml.
+# THE TRIGGER of every step. Change RUN_ID (lower-case letters, digits, "-") to run the checks again, then commit and push.
+# The results of all steps go to the ConfigMap mp-upgrade-<RUN_ID> in this namespace.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mp-upgrade-run
+  namespace: mp-upgrade-preflight
+data:
+  RUN_ID: run-001
+
+---
+# cluster-health. Lab values: a component scaled to 0 (OAP) is a WARN (ALLOW_SCALED_DOWN true, production: false).
+# Elasticsearch is not checked here (ELASTIC_CHECK skip, a WARN): its login would need a Secret in this namespace. mp-preflight tests Elasticsearch with a login.
+# Postgres is checked through the API: the Service (POSTGRES_SERVICE) in POSTGRES_NAMESPACE must have a ready endpoint.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-health-config
+  namespace: mp-upgrade-preflight
+data:
+  CLUSTER_NAME: in-cluster
+  CHECK_MP: 'true'
+  CHECK_CP: 'true'
+  ALLOW_SCALED_DOWN: 'true'
+  IGNORE_COMPONENTS: ''
+  CP_REQUIRE_MP_CONNECTION: 'true'
+  ELASTIC_CHECK: skip
+  ELASTIC_URL: ''
+  POSTGRES_SERVICE: postgres
+  MP_FRONT_SERVICE: envoy
+  REGISTRY_URLS: http://172.18.0.3:5000
+  POSTGRES_NAMESPACE: datastores
+
+---
+# version-skew. TSB_VERSION is the version you upgrade TO. MP_VERSION and CP_VERSIONS are what runs NOW: each Job reads the real
+# version and FAILS if it differs from this declaration. After the upgrade, set MP_VERSION and CP_VERSIONS to the new version.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: version-skew-config
+  namespace: mp-upgrade-preflight
+data:
+  TSB_VERSION: 1.14.3020
+  MP_VERSION: 1.14.3005
+  CP_VERSIONS: in-cluster=1.14.3005
+  CLUSTER_NAME: in-cluster
+  CHECK_MP: 'true'
+  CHECK_CP: 'true'
+
+---
+# backup-postgres. The dump goes into the backup volume (PVC mp-upgrade-backups). On kind that is a folder on the node disk:
+# it protects against a Postgres volume problem, not against losing the node. Use a bucket in production.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backup-postgres-config
+  namespace: mp-upgrade-preflight
+data:
+  CLUSTER_NAME: in-cluster
+  POSTGRES_NAMESPACE: datastores
+  POSTGRES_POD_SELECTOR: app=postgres
+  POSTGRES_CONTAINER: ''
+  BACKUP_DIR: /backups/postgres
+  KEEP_BACKUPS: '5'
+  BACKUP_LIMIT_MB: '250'
+  MIN_BYTES: '1000'
+
+---
+# backup-k8s-objects. Exports the Tetrate, Istio, ESO and cert-manager objects as JSON. Secrets are NOT exported and not listed
+# (SECRET_NAMESPACES is empty, and the Job has no permission on Secrets).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backup-k8s-objects-config
+  namespace: mp-upgrade-preflight
+data:
+  EXPORT_TYPES: managementplanes.install.tetrate.io controlplanes.install.tetrate.io gateways.install.tetrate.io ingressgateways.install.tetrate.io egressgateways.install.tetrate.io tier1gateways.install.tetrate.io
+    kubegres.kubegres.reactive-tech.io istiooperators.install.istio.io gateways.networking.istio.io virtualservices.networking.istio.io envoyfilters.networking.istio.io destinationrules.networking.istio.io
+    sidecars.networking.istio.io serviceentries.networking.istio.io workloadentries.networking.istio.io authorizationpolicies.security.istio.io peerauthentications.security.istio.io requestauthentications.security.istio.io
+    wasmplugins.extensions.istio.io telemetries.telemetry.istio.io egressgateways.gateway.xcp.tetrate.io gateways.gateway.xcp.tetrate.io gatewaygroups.gateway.xcp.tetrate.io ingressgateways.gateway.xcp.tetrate.io
+    tier1gateways.gateway.xcp.tetrate.io istiointernalgroups.istiointernal.xcp.tetrate.io securitygroups.security.xcp.tetrate.io securitysettings.security.xcp.tetrate.io servicesecuritysettings.security.xcp.tetrate.io
+    serviceroutes.traffic.xcp.tetrate.io trafficgroups.traffic.xcp.tetrate.io trafficsettings.traffic.xcp.tetrate.io wasmplugindefinitions.extension.xcp.tetrate.io workspaces.xcp.tetrate.io workspacesettings.xcp.tetrate.io
+    globalsettings.xcp.tetrate.io externalsecrets.external-secrets.io secretstores.external-secrets.io clustersecretstores.external-secrets.io certificates.cert-manager.io issuers.cert-manager.io clusterissuers.cert-manager.io
+  CLUSTER_NAME: in-cluster
+  REQUIRE_TYPES: managementplanes.install.tetrate.io controlplanes.install.tetrate.io
+  SECRET_NAMESPACES: ''
+  BACKUP_DIR: /backups/k8s
+  KEEP_BACKUPS: '5'
+  BACKUP_LIMIT_MB: '250'
+  MIN_BYTES: '500'
+
+---
+# route-baseline. Sends a request to every route of ROUTE_NAMESPACES and keeps the result, to compare after the upgrade.
+# It fails when fewer than MIN_ROUTES routes are found (for example before the traffic test of cp-postflight has run).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: route-baseline-config
+  namespace: mp-upgrade-preflight
+data:
+  SCRAPE_WAIT_SECONDS: '120'
+  CONCURRENCY: '100'
+  TIMEOUT: 30s
+  NAMESPACE_PREFIX: envoy
+  CLUSTER_NAME: in-cluster
+  ROUTE_NAMESPACES: app-httpbin
+  BYPASS_LB: 'false'
+  BACKUP_DIR: /backups/routes
+  KEEP_BASELINES: '10'
+  BACKUP_LIMIT_MB: '250'
+  MIN_ROUTES: '1'
+  WAIT_MAX_SECONDS: '900'

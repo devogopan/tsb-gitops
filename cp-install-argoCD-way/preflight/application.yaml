@@ -8,6 +8,10 @@ kind: Application
 metadata:
   name: cp-preflight
   namespace: argocd
+  labels:
+    tetrate.io/flow: install
+    tetrate.io/plane: cp
+    tetrate.io/stage: preflight
 spec:
   project: tsb
   source:

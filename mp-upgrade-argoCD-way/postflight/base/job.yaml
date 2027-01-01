@@ -1,0 +1,33 @@
+# The check after an upgrade. It runs at every sync of the Application (after the MP is upgraded). There is no CronJob:
+# the hourly check of an installed MP is mp-postflight of the install, not part of the upgrade.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mp-upgrade-postflight
+  namespace: mp-upgrade-postflight
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-options: ServerSideApply=false
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      annotations:
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: mp-upgrade-postflight
+      volumes:
+        - name: script
+          configMap: {name: mp-upgrade-postflight-script}
+      containers:
+        - name: postflight
+          image: docker.io/alpine/k8s:1.34.13
+          envFrom:
+            - configMapRef: {name: mp-upgrade-postflight-config}
+          volumeMounts:
+            - {name: script, mountPath: /scripts}
+          command: ["/bin/sh", "/scripts/postflight.sh"]

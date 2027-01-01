@@ -16,6 +16,18 @@ Run every command from `tsb-gitops/` unless a `cd` says otherwise. Argo CD pulls
 | 5 | CP install | `cp-install-argoCD-way/install/INSTALL-CP.md` |
 | 6 | CP postflight and traffic test | `INSTALL-CP.md` section 5 |
 | 7 | start again from a clean state | |
+| 8 | upgrade the MP to 1.14.3020 | `mp-upgrade-argoCD-way/UPGRADE-MP.md` |
+
+## Find the Applications
+
+Every Application has three labels, so the install and the upgrade are told apart: `tetrate.io/flow` (`install`, `upgrade`), `tetrate.io/plane` (`prereqs`, `mp`, `cp`), `tetrate.io/stage` (`preflight`, `install`, `postflight`).
+
+```bash
+argocd app list -l tetrate.io/flow=install                                   # the 12 install Applications
+argocd app list -l tetrate.io/flow=upgrade                                   # the upgrade checks
+kubectl -n argocd get applications -l tetrate.io/plane=cp --show-labels
+kubectl -n argocd get applications -l 'tetrate.io/flow=install,tetrate.io/stage in (preflight,postflight)'
+```
 
 ## 0. Before every run
 
@@ -183,6 +195,12 @@ kubectl -n istio-system delete secret cluster-service-account mp-certs es-certs 
 curl -sk -u admin:<password> -X DELETE https://<envoy-ip>:8443/v2/organizations/tetrate/clusters/<CLUSTER_NAME>
 curl -sk -u admin:<password> -X DELETE https://<envoy-ip>:8443/v2/organizations/tetrate/serviceaccounts/auto-cluster-<CLUSTER_NAME>
 
+# the MP upgrade checks (this deletes the backup volume: copy the backups out first)
+argocd app delete mp-upgrade-preflight-in-cluster mp-upgrade-postflight-in-cluster --cascade -y
+kubectl -n argocd delete appproject mp-upgrade --ignore-not-found
+kubectl delete ns mp-upgrade-preflight mp-upgrade-postflight --ignore-not-found
+kubectl delete clusterrole,clusterrolebinding mp-upgrade-cluster-health mp-upgrade-backup-k8s-objects mp-upgrade-route-baseline mp-upgrade-postflight --ignore-not-found
+
 # 3, 2: MP postflight, then the MP
 k delete mutatingwebhookconfiguration tsb-operator-management-plane xcp-central-tsb
 k delete validatingwebhookconfiguration tsb-operator-management-plane xcp-central-tsb
@@ -210,7 +228,7 @@ kubectl get crd -o name | grep -E 'cert-manager|external-secrets' | xargs kubect
 kubectl get crd -o name | grep -E 'tetrate\.io|istio\.io' | xargs kubectl delete
 
 # the Argo CD projects (last: a project with an Application in it cannot be deleted). The next run applies them again in steps 1 and 5.
-kubectl -n argocd delete appproject tsb mp-install-prereqs cp-install --ignore-not-found
+kubectl -n argocd delete appproject tsb mp-install-prereqs cp-install mp-upgrade --ignore-not-found
 ```
 
 `kubectl delete ns tsb istio-system` only if nothing else is in them. On macOS `xargs -r` is not available (an error on an empty list is fine).
@@ -225,3 +243,34 @@ kubectl get crd | grep -E 'cert-manager|external-secrets|tetrate\.io|istio\.io'
 kubectl -n argocd get appproject                                                     # only default
 curl -sk -u admin:<password> https://<envoy-ip>:8443/v2/organizations/tetrate/clusters       # no cluster of this name (only if the MP is still up)
 ```
+
+## 8. Upgrade the MP to 1.14.3020 (after steps 1 to 6)
+
+Checks and backups first, then one line in the Application. The details and the reasons are in `mp-upgrade-argoCD-way/UPGRADE-MP.md`.
+
+```bash
+(cd mp-upgrade-argoCD-way/preflight && ./test.sh)
+kubectl -n argocd apply -f mp-upgrade-argoCD-way/appproject.yaml                      # its own project, once
+kubectl -n argocd apply -f mp-upgrade-argoCD-way/preflight/clusters/in-cluster/application.yaml
+argocd app sync mp-upgrade-preflight-in-cluster   # cluster-health, version-skew, backup-postgres, backup-k8s-objects, route-baseline
+kubectl -n mp-upgrade-preflight get cm mp-upgrade-<RUN_ID> -o yaml | yq '.data'                # every step: success
+kubectl -n tsb get secret -o custom-columns=NAME:.metadata.name,VERSION:.metadata.resourceVersion > /tmp/secrets-before.txt
+```
+
+Edit two files and push them in one commit: the `path` of `mp-install-argoCD-way/install/argocd/mp-application.yaml` (3005 to 3020) and
+`EXPECTED_VERSION` in `mp-install-argoCD-way/postflight/config.yaml`. Then:
+
+```bash
+kubectl -n argocd apply -f mp-install-argoCD-way/install/argocd/mp-application.yaml
+argocd app diff mp                               # only the operator image and two labels
+argocd app sync mp
+kubectl -n tsb get managementplane managementplane -o yaml | yq '.status.tsbVersion, .status.phase'      # v1.14.3020, INSTALLED
+# set TARGET_VERSION in mp-upgrade-argoCD-way/postflight/clusters/in-cluster/config.yaml (1.14.3020), push, then the check of the upgrade (its own namespace):
+kubectl -n argocd apply -f mp-upgrade-argoCD-way/postflight/clusters/in-cluster/application.yaml
+argocd app sync mp-upgrade-postflight-in-cluster
+kubectl -n mp-upgrade-postflight logs job/mp-upgrade-postflight                  # RESULT: pass
+kubectl -n tsb get secret -o custom-columns=NAME:.metadata.name,VERSION:.metadata.resourceVersion > /tmp/secrets-after.txt
+diff /tmp/secrets-before.txt /tmp/secrets-after.txt       # no output: no Secret was changed
+```
+
+The CP is upgraded the same way afterwards (`cp-install-argoCD-way/install/argocd/cp-application.yaml` and `cp-install-argoCD-way/postflight/config.yaml`).

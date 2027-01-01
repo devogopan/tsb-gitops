@@ -1,0 +1,9 @@
+# version-skew rules (minor distance), from the TSB "Upgrading TSB" pages.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: supported-paths
+  namespace: mp-upgrade-preflight
+data:
+  MAX_MINOR_DISTANCE: '2'
+  MAX_MP_CP_MINOR_GAP: '2'

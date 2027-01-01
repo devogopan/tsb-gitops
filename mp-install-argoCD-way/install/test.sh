@@ -281,6 +281,16 @@ no  "no permission to create service account tokens" grep -q 'serviceaccounts/to
 no  "the script never reads a Secret"               grep -Eq 'get secret|get secrets' $PF/postflight.sh
 no  "the script never asks for a token"             grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $PF/postflight.sh
 
+# ---------------------------------------------------------------------------------------------------------------------
+section "9 labels (filter: argocd app list -l tetrate.io/flow=install)"
+for f in ../root-application.yaml argocd/mp-application.yaml ../postflight/application.yaml ../preflight/prereqs/apps/*.yaml; do
+  [ -f "$f" ] || { bad "$f: Application file not found"; continue; }
+  n=$(yq -r 'select(.kind == "Application") | .metadata.name' "$f")
+  eq  "$n: label flow"   "install" "$(yq -r '.metadata.labels["tetrate.io/flow"]' "$f")"
+  yes "$n: label plane is prereqs or mp"  sh -c "yq -r '.metadata.labels[\"tetrate.io/plane\"]' $f | grep -Eqx 'prereqs|mp'"
+  yes "$n: label stage is preflight, install or postflight" sh -c "yq -r '.metadata.labels[\"tetrate.io/stage\"]' $f | grep -Eqx 'preflight|install|postflight'"
+done
+
 echo
 if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; exit 0; fi
 echo "$FAIL FAILED, $PASS passed"; exit 1

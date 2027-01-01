@@ -6,6 +6,10 @@ kind: Application
 metadata:
   name: cert-manager
   namespace: argocd
+  labels:
+    tetrate.io/flow: install
+    tetrate.io/plane: prereqs
+    tetrate.io/stage: preflight
   annotations:
     argocd.argoproj.io/sync-wave: "0"
 spec:

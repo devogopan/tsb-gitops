@@ -1,0 +1,7 @@
+# Its own namespace: nothing is shared with mp-postflight or cp-postflight of the install.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mp-upgrade-postflight
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"

@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The shared part of the checks for every cluster. The settings of a cluster are in ../clusters/<cluster>/config.yaml.
+# The shared part of the checks, for every cluster. The settings of a cluster are in ../clusters/<cluster>/config.yaml.
+# No "namespace:" on purpose: the Roles are in tsb, istio-system and datastores.
+resources:
+  - namespace.yaml
+  - pvc.yaml
+  - supported-paths.yaml
+  - rbac-cluster-health.yaml
+  - rbac-version-skew.yaml
+  - rbac-backup-postgres.yaml
+  - rbac-backup-k8s-objects.yaml
+  - rbac-route-baseline.yaml
+  - job-cluster-health.yaml
+  - job-version-skew.yaml
+  - job-backup-postgres.yaml
+  - job-backup-k8s-objects.yaml
+  - job-route-baseline.yaml

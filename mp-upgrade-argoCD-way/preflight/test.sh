@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Offline checks of the MP upgrade checks (base/ and clusters/<cluster>/). Needs kubectl, yq, jq. No cluster.
+#   ./test.sh
+set -u
+cd "$(dirname "$0")"
+PASS=0; FAIL=0
+section() { echo; echo "== $1"; }
+ok()   { PASS=$((PASS+1)); }
+bad()  { FAIL=$((FAIL+1)); echo "  FAIL $1"; [ -z "${2:-}" ] || echo "       $2"; }
+yes()  { local n=$1; shift; if "$@" >/dev/null 2>&1; then ok; else bad "$n"; fi; }
+no()   { local n=$1; shift; if "$@" >/dev/null 2>&1; then bad "$n"; else ok; fi; }
+eq()   { if [ "$3" = "$2" ]; then ok; else bad "$1" "expected '$2', got '$3'"; fi; }
+for t in kubectl yq jq; do command -v $t >/dev/null || { echo "missing tool: $t"; exit 1; }; done
+
+P=clusters/in-cluster
+CLUSTER=in-cluster
+OUT=$(mktemp); kubectl kustomize $P > "$OUT" 2>/dev/null
+STEPS="cluster-health version-skew backup-postgres backup-k8s-objects route-baseline"
+yq_all() { yq -N "$1" "$OUT"; }
+J=$(mktemp); yq -N -o=json -I=0 '.' "$OUT" | jq -s '.' > "$J"
+jq_() { jq -r "$1" "$J"; }
+
+section "1 build"
+yes "the folder builds with kustomize"              kubectl kustomize $P
+for f in base/*.yaml $P/*.yaml; do yes "$f is valid YAML" yq '.' $f; done
+APP=$P/application.yaml
+eq  "Application reads the preflight folder"        "mp-upgrade-argoCD-way/preflight/clusters/in-cluster" "$(yq -r '.spec.source.path' $APP)"
+eq  "Application has no automated sync"             "null" "$(yq '.spec.syncPolicy.automated' $APP)"
+eq  "Application is in its own project"           "mp-upgrade" "$(yq -r '.spec.project' $APP)"
+eq  "label flow"                                    "upgrade"   "$(yq -r '.metadata.labels["tetrate.io/flow"]' $APP)"
+eq  "label plane"                                   "mp"        "$(yq -r '.metadata.labels["tetrate.io/plane"]' $APP)"
+eq  "label stage"                                   "preflight" "$(yq -r '.metadata.labels["tetrate.io/stage"]' $APP)"
+eq  "Application name (one per cluster)"           "mp-upgrade-preflight-$CLUSTER" "$(yq -r '.metadata.name' $APP)"
+
+section "1b project"
+PRJ=../appproject.yaml
+eq  "the project name is the project of the Application" "$(yq -r '.spec.project' $APP)" "$(yq -r '.metadata.name' $PRJ)"
+eq  "the project is not one of the install projects" "0" "$(yq -r '.metadata.name' $PRJ | grep -Ecx 'tsb|mp-install-prereqs|cp-install|default')"
+eq  "the project allows only the repo of this Application" "$(yq -r '.spec.source.repoURL' $APP)" "$(yq -r '.spec.sourceRepos | join(" ")' $PRJ)"
+eq  "the project does not allow Secrets"            "0" "$(yq -r '(.spec.namespaceResourceWhitelist + .spec.clusterResourceWhitelist)[] | .kind' $PRJ | grep -Ecx 'Secret|\*')"
+eq  "the project allows no Tetrate, Istio, ESO or cert-manager kinds" "0" "$(yq -r '(.spec.namespaceResourceWhitelist + .spec.clusterResourceWhitelist)[] | .group' $PRJ | grep -Ec 'tetrate|istio|external-secrets|cert-manager')"
+eq  "the project destinations are the namespaces of the objects" "datastores istio-system mp-upgrade-postflight mp-upgrade-preflight tsb" "$(yq -r '.spec.destinations[].namespace' $PRJ | sort -u | tr '\n' ' ' | sed 's/ $//')"
+
+section "2 steps and order"
+exp=1
+for s in $STEPS; do
+  eq "$s: Sync hook"                               "Sync" "$(yq_all "select(.kind == \"Job\" and .metadata.name == \"$s\") | .metadata.annotations[\"argocd.argoproj.io/hook\"]")"
+  eq "$s: sync wave $exp"                          "$exp" "$(yq_all "select(.kind == \"Job\" and .metadata.name == \"$s\") | .metadata.annotations[\"argocd.argoproj.io/sync-wave\"]")"
+  eq "$s: replaces its old Job (BeforeHookCreation)" "BeforeHookCreation" "$(yq_all "select(.kind == \"Job\" and .metadata.name == \"$s\") | .metadata.annotations[\"argocd.argoproj.io/hook-delete-policy\"]")"
+  eq "$s: runs as its own ServiceAccount"          "mp-upgrade-$s" "$(yq_all "select(.kind == \"Job\" and .metadata.name == \"$s\") | .spec.template.spec.serviceAccountName")"
+  eq "$s: reads the run trigger and its own config" "mp-upgrade-run $s-config" "$(yq_all "select(.kind == \"Job\" and .metadata.name == \"$s\") | .spec.template.spec.containers[] | select(.envFrom) | .envFrom[].configMapRef.name" | grep -vx -e 'supported-paths' | tr '\n' ' ' | sed 's/ $//')"
+  yes "$s: the script has valid shell syntax"      sh -c "yq -N 'select(.kind == \"Job\" and .metadata.name == \"$s\") | .spec.template.spec.containers[] | select(.args) | .args[0]' $OUT | sh -n"
+  exp=$((exp+1))
+done
+
+section "3 security"
+KINDS=$(yq_all '[.kind] | .[0]' | grep -v '^---$' | sort -u)
+for k in $(yq_all 'select(.kind != "Namespace") | .kind' | grep -v '^---$' | sort -u); do
+  yes "the project allows the kind $k"             sh -c "yq -r '(.spec.namespaceResourceWhitelist + .spec.clusterResourceWhitelist)[] | .kind' $PRJ | grep -qx $k"
+done
+no  "no Secret object"                              sh -c "grep -q '^kind: Secret' $OUT"
+eq  "no Role or ClusterRole can read core Secrets (or '*' in the core group)" "0" "$(jq_ '[.[] | select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select((.apiGroups | index("")) != null) | select((.resources | index("secrets")) != null or (.resources | index("*")) != null)] | length')"
+eq  "no write verb except configmaps (evidence) and pods/exec (Postgres dump)" "0" "$(jq_ '[.[] | select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select(any(.verbs[]; . == "create" or . == "update" or . == "patch" or . == "delete")) | select(((.resources | index("configmaps")) == null) and ((.resources | index("pods/exec")) == null))] | length')"
+eq  "only the Postgres namespace allows pods/exec"  "datastores" "$(yq_all 'select(.kind == "Role") | select(.rules[].resources[] == "pods/exec") | .metadata.namespace' | grep -v '^---$' | sort -u)"
+no  "no Job reads a Secret"                         grep -Eq 'get secret|get secrets|-o jsonpath=.\{\.data' $OUT
+no  "no Job asks for a Vault token or a service account token" sh -c "grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $OUT"
+eq  "SECRET_NAMESPACES is empty (no Secret metadata)" "" "$(yq_all 'select(.metadata.name == "backup-k8s-objects-config") | .data.SECRET_NAMESPACES')"
+no  "no password in any config"                     sh -c "grep -Eqi 'password: |PGPASSWORD=[^\"\$]' $OUT"
+
+section "4 names (must not collide with the old preflight steps or the MP)"
+eq  "everything namespaced is in mp-upgrade-preflight, tsb, istio-system or datastores" "datastores istio-system mp-upgrade-preflight tsb" "$(yq_all 'select(.kind != "Namespace" and .metadata.namespace != null) | .metadata.namespace' | grep -v '^---$' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+no  "no object in the namespace preflight"          sh -c "yq -N '.metadata.namespace' $OUT | grep -qx preflight"
+eq  "every Role, RoleBinding and ClusterRole name starts with mp-upgrade-" "0" "$(yq_all 'select(.kind == "Role" or .kind == "RoleBinding" or .kind == "ClusterRole" or .kind == "ClusterRoleBinding") | .metadata.name' | grep -v '^---$' | grep -vc '^mp-upgrade-' | tr -d ' ')"
+eq  "the backup volume is never pruned or deleted"  "Prune=false,Delete=false" "$(yq_all 'select(.kind == "PersistentVolumeClaim") | .metadata.annotations["argocd.argoproj.io/sync-options"]')"
+eq  "the Jobs mount the volume mp-upgrade-backups"  "mp-upgrade-backups" "$(yq_all 'select(.kind == "Job" and .metadata.name == "backup-postgres") | .spec.template.spec.volumes[] | select(.persistentVolumeClaim) | .persistentVolumeClaim.claimName')"
+eq  "the evidence ConfigMap is mp-upgrade-<RUN_ID>" "5" "$(yq_all 'select(.kind == "Job") | .spec.template.spec.containers[].args[0]' | grep -c 'CM="mp-upgrade-\${RUN_ID}"')"
+
+section "5 settings"
+for c in cluster-health-config version-skew-config backup-postgres-config backup-k8s-objects-config route-baseline-config; do
+  eq "$c: CLUSTER_NAME is the cluster folder" "$CLUSTER" "$(yq_all "select(.metadata.name == \"$c\") | .data.CLUSTER_NAME")"
+done
+RUN=$(yq_all 'select(.metadata.name == "mp-upgrade-run") | .data.RUN_ID')
+yes "RUN_ID is lower-case letters, digits and '-'"  sh -c "echo '$RUN' | grep -Eqx '[a-z0-9-]+'"
+VS=$(yq_all 'select(.metadata.name == "version-skew-config")')
+TO=$(echo "$VS" | yq -r '.data.TSB_VERSION'); NOW=$(echo "$VS" | yq -r '.data.MP_VERSION')
+yes "TSB_VERSION is a version rendered for the MP"  sh -c "yq -r '.versions[]' ../../mp-install-argoCD-way/install/versions.yaml | grep -qx '$TO'"
+yes "MP_VERSION is a version rendered for the MP"   sh -c "yq -r '.versions[]' ../../mp-install-argoCD-way/install/versions.yaml | grep -qx '$NOW'"
+eq  "CP_VERSIONS names this cluster"                "in-cluster" "$(echo "$VS" | yq -r '.data.CP_VERSIONS' | tr ' ' '\n' | cut -d= -f1 | grep -x in-cluster)"
+eq  "the Postgres namespace is the same in the health check and the dump" "$(yq_all 'select(.metadata.name == "backup-postgres-config") | .data.POSTGRES_NAMESPACE')" "$(yq_all 'select(.metadata.name == "cluster-health-config") | .data.POSTGRES_NAMESPACE')"
+eq  "BACKUP_LIMIT_MB equals the volume size (Mi)"   "250" "$(yq_all 'select(.metadata.name == "backup-postgres-config") | .data.BACKUP_LIMIT_MB')"
+eq  "the volume size"                               "250Mi" "$(yq_all 'select(.kind == "PersistentVolumeClaim") | .spec.resources.requests.storage')"
+
+/bin/rm -f "$OUT" "$J"
+echo
+if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; exit 0; fi
+echo "$FAIL FAILED, $PASS passed"; exit 1
