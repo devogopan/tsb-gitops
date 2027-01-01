@@ -45,8 +45,8 @@ Every Application (install and upgrade) has three labels: `tetrate.io/flow` (`in
 
 ```bash
 argocd app list -l tetrate.io/flow=upgrade
-kubectl -n argocd get applications -l tetrate.io/flow=upgrade --show-labels
-kubectl -n argocd get applications -l 'tetrate.io/flow=install,tetrate.io/stage in (preflight,postflight)'
+kubectl -n argocd get applications.argoproj.io -l tetrate.io/flow=upgrade --show-labels
+kubectl -n argocd get applications.argoproj.io -l 'tetrate.io/flow=install,tetrate.io/stage in (preflight,postflight)'
 ```
 
 ## A cluster where TSB was installed by hand
@@ -158,8 +158,8 @@ Two Applications on the same objects would fight, and a sync of `mp` would take 
 
 ```bash
 (cd mp-upgrade-argoCD-way/upgrade && ./test.sh)
-kubectl -n argocd get application mp                       # is there one?
-kubectl -n argocd delete application mp                    # no cascade: kubectl, not "argocd app delete"
+kubectl -n argocd get applications.argoproj.io mp                       # is there one?
+kubectl -n argocd delete applications.argoproj.io mp                    # no cascade: kubectl, not "argocd app delete"
 kubectl -n argocd apply -f mp-upgrade-argoCD-way/upgrade/argocd/appproject.yaml                 # once
 kubectl -n argocd apply -f mp-upgrade-argoCD-way/upgrade/argocd/mp-upgrade-application.yaml
 argocd app diff mp-upgrade-in-cluster                      # only the operator image and two labels
@@ -201,7 +201,7 @@ For a baseline to compare, change `RUN_ID` and sync `mp-upgrade-preflight-in-clu
 ## 5. Rollback
 
 The database is the open question: a patch release may or may not migrate the schema, and nothing here checks it. That is the reason for the dump. A restore is manual.
-For the MP objects: retire the upgrade Application without cascade (`kubectl -n argocd delete application mp-upgrade-in-cluster`), then the install team applies the install's `mp` Application again
+For the MP objects: retire the upgrade Application without cascade (`kubectl -n argocd delete applications.argoproj.io mp-upgrade-in-cluster`), then the install team applies the install's `mp` Application again
 (`kubectl -n argocd apply -f mp-install-argoCD-way/install/argocd/mp-application.yaml`, path 1.14.3005) and syncs it. On a cluster installed by hand, roll back your own way.
 
 ## 6. The next version
@@ -230,7 +230,7 @@ These checks do not use the old steps: the two can exist in one cluster, because
 
 ```bash
 argocd app list -l tetrate.io/flow=upgrade                                   # what there is
-kubectl -n argocd delete application mp-upgrade-in-cluster                   # no cascade: the MP keeps running
+kubectl -n argocd delete applications.argoproj.io mp-upgrade-in-cluster                   # no cascade: the MP keeps running
 argocd app delete mp-upgrade-preflight-in-cluster mp-upgrade-postflight-in-cluster mp-upgrade-image-sync-in-cluster --cascade -y
 kubectl -n argocd delete appproject mp-upgrade mp-upgrade-images mp-upgrade-apply
 kubectl delete ns mp-upgrade-preflight                         # this also deletes the backup volume and the backups on it. Copy them out first

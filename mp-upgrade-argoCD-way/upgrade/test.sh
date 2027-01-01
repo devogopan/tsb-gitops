@@ -86,6 +86,10 @@ eq  "one place that does not name the old version: it refuses, and changes nothi
 no  "a version that is not x.y.z is refused"        sh -c "cd $SV/upgrade && ./set-version.sh 1.14 --no-render"
 /bin/rm -rf $SV
 
+section "8 kubectl commands in the upgrade docs use the full type name"
+# On a cluster with another "Application" CRD, "kubectl get application" looks at that one. The full name always means Argo CD's.
+no  "no kubectl command uses application(s) without .argoproj.io" sh -c "grep -nE 'kubectl[^#]*(get|delete|patch|describe|edit|label) +(-n +argocd +)?applications?( |\$|\`)' ../UPGRADE-MP.md ../../RUN-ALL.md argocd/*.yaml ../*/clusters/*/application.yaml | grep -v 'applications.argoproj.io'"
+
 if [ -z "$QUICK" ]; then
   section "6 a fresh render equals what is committed"
   yes "render.sh --check"                            ./render.sh --check

@@ -6,7 +6,7 @@
 # Run the image-sync and the preflight first, and the postflight after: UPGRADE-MP.md, in the folder above.
 #
 # It is not the install's Application. If the install's Application "mp" exists (TSB installed by mp-install-argoCD-way), retire it first and WITHOUT cascade:
-#   kubectl -n argocd delete application mp        (no finalizer on it: the MP keeps running)
+#   kubectl -n argocd delete applications.argoproj.io mp        (no finalizer on it: the MP keeps running)
 # Two Applications on the same objects would fight, and a sync of "mp" would take the MP back to the install version.
 # A cluster where TSB was installed by hand has no "mp": this Application then takes over the existing objects at its first sync.
 #

@@ -210,9 +210,9 @@ Replace it by the ApplicationSet **before you push**. Argo CD has no automated s
 ```
 # 0. what runs now must equal environments/lab/active.yaml (the lab is on 1.14.3005)
 ./verify.sh lab                                  # (it will report the Argo CD path check as failed: that is the old layout)
-kubectl -n argocd get application mp -o jsonpath='{.metadata.finalizers}'; echo      # must be empty
+kubectl -n argocd get applications.argoproj.io mp -o jsonpath='{.metadata.finalizers}'; echo      # must be empty
 # 1. delete the old Application. No finalizer: everything it deployed stays.
-kubectl -n argocd delete application mp
+kubectl -n argocd delete applications.argoproj.io mp
 kubectl -n tsb get deploy tsb-operator-management-plane        # still there
 # 2. push this layout, then
 kubectl -n argocd apply -f mp-upgrade-argoCD-way/argocd/applicationset.yaml

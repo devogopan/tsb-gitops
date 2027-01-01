@@ -25,8 +25,8 @@ Every Application has three labels, so the install and the upgrade are told apar
 ```bash
 argocd app list -l tetrate.io/flow=install                                   # the 12 install Applications
 argocd app list -l tetrate.io/flow=upgrade                                   # the upgrade (image-sync, checks, apply, postflight)
-kubectl -n argocd get applications -l tetrate.io/plane=cp --show-labels
-kubectl -n argocd get applications -l 'tetrate.io/flow=install,tetrate.io/stage in (preflight,postflight)'
+kubectl -n argocd get applications.argoproj.io -l tetrate.io/plane=cp --show-labels
+kubectl -n argocd get applications.argoproj.io -l 'tetrate.io/flow=install,tetrate.io/stage in (preflight,postflight)'
 ```
 
 ## 0. Before every run
@@ -196,7 +196,7 @@ curl -sk -u admin:<password> -X DELETE https://<envoy-ip>:8443/v2/organizations/
 curl -sk -u admin:<password> -X DELETE https://<envoy-ip>:8443/v2/organizations/tetrate/serviceaccounts/auto-cluster-<CLUSTER_NAME>
 
 # the MP upgrade (this deletes the backup volume: copy the backups out first). The Application that applies it has no finalizer: kubectl, no cascade
-kubectl -n argocd delete application mp-upgrade-in-cluster --ignore-not-found
+kubectl -n argocd delete applications.argoproj.io mp-upgrade-in-cluster --ignore-not-found
 argocd app delete mp-upgrade-preflight-in-cluster mp-upgrade-postflight-in-cluster mp-upgrade-image-sync-in-cluster --cascade -y
 kubectl -n argocd delete appproject mp-upgrade mp-upgrade-images mp-upgrade-apply --ignore-not-found
 kubectl delete ns mp-upgrade-preflight mp-upgrade-postflight mp-upgrade-image-sync --ignore-not-found
@@ -268,7 +268,7 @@ kubectl -n tsb get secret -o custom-columns=NAME:.metadata.name,VERSION:.metadat
 
 # 8.3 the upgrade. Retire the install's Application first, without cascade (no "mp" on a cluster where TSB was installed by hand)
 (cd mp-upgrade-argoCD-way/upgrade && ./test.sh)
-kubectl -n argocd delete application mp
+kubectl -n argocd delete applications.argoproj.io mp
 kubectl -n argocd apply -f mp-upgrade-argoCD-way/upgrade/argocd/appproject.yaml                  # once
 kubectl -n argocd apply -f mp-upgrade-argoCD-way/upgrade/argocd/mp-upgrade-application.yaml
 argocd app diff mp-upgrade-in-cluster                            # only the operator image and two labels
