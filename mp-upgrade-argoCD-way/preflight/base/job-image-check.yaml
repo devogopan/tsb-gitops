@@ -1,0 +1,83 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: image-check
+  namespace: mp-upgrade-preflight
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "3"
+    # Job pod templates are immutable. Apply this hook normally so the old Job is replaced.
+    argocd.argoproj.io/sync-options: ServerSideApply=false
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: mp-upgrade-image-check
+      containers:
+        - name: check
+          image: docker.io/alpine/k8s:1.34.13
+          envFrom:
+            - configMapRef: {name: mp-upgrade-run}        # RUN_ID, one place for all steps
+            - configMapRef: {name: version-skew-config}   # TSB_VERSION: the version you upgrade to, in one place
+            - configMapRef: {name: image-check-config}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # Every image of the target version must be in the registry. It only looks (HEAD of the manifest): it copies and pulls nothing.
+              # The list: the image lists of image-sync (ConfigMap image-sync-images, key = the target version), else IMAGE_NAMES from the config.
+              set -u
+              CM="mp-upgrade-${RUN_ID}"
+              REASONS=""
+              fail() { echo "FAIL: $1"; REASONS="${REASONS:+$REASONS; }$1"; }
+              for t in kubectl curl jq; do
+                command -v "$t" >/dev/null || { echo "missing tool in image: $t"; exit 1; }
+              done
+              ACCEPT='application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json'
+              echo "target: ${TSB_VERSION}  registry: ${IMAGE_REGISTRY_URL}"
+
+              SOURCE=none; LIST=""; TOTAL=0; MISSING=""
+              code="$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "${IMAGE_REGISTRY_URL%/}/v2/" 2>/dev/null)"
+              case "$code" in
+                200|401) echo "PASS: registry ${IMAGE_REGISTRY_URL} reachable (HTTP $code)" ;;
+                *) fail "registry ${IMAGE_REGISTRY_URL} not reachable from the cluster (HTTP ${code:-none}): the images cannot be looked up" ;;
+              esac
+
+              if [ -z "$REASONS" ]; then
+                LIST="$(kubectl -n "$IMAGE_SYNC_NAMESPACE" get configmap image-sync-images -o json 2>/dev/null | jq -r --arg v "$TSB_VERSION" '.data[$v] // empty' 2>/dev/null)"
+                if [ -n "$LIST" ]; then
+                  SOURCE=image-sync
+                else
+                  LIST="$(for n in ${IMAGE_NAMES:-}; do echo "$n:${TSB_VERSION}"; done)"
+                  if [ -n "$LIST" ]; then
+                    SOURCE=config
+                    echo "WARN: no image list of ${TSB_VERSION} in ${IMAGE_SYNC_NAMESPACE}/image-sync-images (image-sync did not run for this version, or this cluster has none): only IMAGE_NAMES are checked"
+                  else
+                    fail "no image list for ${TSB_VERSION}: image-sync left none and IMAGE_NAMES is empty"
+                  fi
+                fi
+              fi
+
+              for img in $LIST; do
+                TOTAL=$((TOTAL + 1))
+                c="$(curl -sI -m 10 -o /dev/null -w '%{http_code}' -H "Accept: $ACCEPT" "${IMAGE_REGISTRY_URL%/}/v2/${img%:*}/manifests/${img##*:}" 2>/dev/null)"
+                if [ "$c" = "200" ]; then echo "PASS: $img"; else echo "MISSING: $img (HTTP ${c:-none})"; MISSING="${MISSING:+$MISSING }$img"; fi
+              done
+              if [ -n "$MISSING" ]; then
+                fail "$(echo $MISSING | wc -w | tr -d ' ') of $TOTAL images of ${TSB_VERSION} are not in ${IMAGE_REGISTRY_URL}: $MISSING. Run prereqs-image-sync (install flow), or mirror them with tctl install image-sync --version ${TSB_VERSION}"
+              elif [ "$TOTAL" -gt 0 ]; then
+                echo "PASS: all $TOTAL images of ${TSB_VERSION} are in the registry (list from: $SOURCE)"
+              fi
+
+              # ---------- evidence ----------
+              STATUS=success; [ -z "$REASONS" ] || STATUS=failed
+              NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              kubectl -n mp-upgrade-preflight get configmap "$CM" >/dev/null 2>&1 || kubectl -n mp-upgrade-preflight create configmap "$CM" >/dev/null
+              kubectl -n mp-upgrade-preflight patch configmap "$CM" --type merge -p "$(jq -n \
+                --arg s "$STATUS" --arg v "$TSB_VERSION" --arg src "$SOURCE" --arg n "$TOTAL" --arg m "$MISSING" --arg r "$REASONS" --arg t "$NOW" \
+                '{data:{"image-check":$s,"image-check.version":$v,"image-check.source":$src,"image-check.total":$n,"image-check.missing":$m,"image-check.reason":$r,"image-check.completedAt":$t}}')" >/dev/null \
+                || { echo "could not write evidence"; exit 1; }
+              echo "RESULT: $STATUS"
+              [ "$STATUS" = "success" ] || exit 1

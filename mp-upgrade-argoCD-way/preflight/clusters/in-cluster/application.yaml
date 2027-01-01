@@ -2,8 +2,8 @@
 #   kubectl -n argocd apply -f mp-upgrade-argoCD-way/preflight/appproject.yaml          (once)
 #   kubectl -n argocd apply -f mp-upgrade-argoCD-way/preflight/clusters/in-cluster/application.yaml
 #   argocd app sync mp-upgrade-preflight-in-cluster
-# Five hook Jobs, one after the other (sync waves). A FAIL stops the sync, so the later steps do not run:
-#   1 cluster-health   2 version-skew   3 backup-postgres   4 backup-k8s-objects   5 route-baseline
+# Six hook Jobs, one after the other (sync waves). A FAIL stops the sync, so the later steps do not run:
+#   1 cluster-health   2 version-skew   3 image-check   4 backup-postgres   5 backup-k8s-objects   6 route-baseline
 # To run again: change RUN_ID in config.yaml (this folder), push, sync.
 # Read the result: kubectl -n mp-upgrade-preflight get cm mp-upgrade-<RUN_ID> -o yaml     and   kubectl -n mp-upgrade-preflight logs job/<step>
 # The Application and its namespace stay. The backup volume is never pruned.

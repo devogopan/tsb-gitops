@@ -9,11 +9,13 @@ resources:
   - supported-paths.yaml
   - rbac-cluster-health.yaml
   - rbac-version-skew.yaml
+  - rbac-image-check.yaml
   - rbac-backup-postgres.yaml
   - rbac-backup-k8s-objects.yaml
   - rbac-route-baseline.yaml
   - job-cluster-health.yaml
   - job-version-skew.yaml
+  - job-image-check.yaml
   - job-backup-postgres.yaml
   - job-backup-k8s-objects.yaml
   - job-route-baseline.yaml

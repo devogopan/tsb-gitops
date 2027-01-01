@@ -16,8 +16,8 @@ The upgrade of an MP installed by `mp-install-argoCD-way/` is this document and 
 
 | Path | What |
 |---|---|
-| `appproject.yaml` | the Argo CD project `mp-upgrade`, for the preflight and the postflight: its own project, apart from the install projects. It allows only the kinds of these checks (no Secret, no Tetrate, Istio, ESO or cert-manager kinds) and five namespaces |
-| `preflight/base/` | the checks for every cluster: the five hook Jobs, their RBAC, the namespace `mp-upgrade-preflight`, the backup volume, the supported version rules |
+| `appproject.yaml` | the Argo CD project `mp-upgrade`, for the preflight and the postflight: its own project, apart from the install projects. It allows only the kinds of these checks (no Secret, no Tetrate, Istio, ESO or cert-manager kinds) and six namespaces |
+| `preflight/base/` | the checks for every cluster: the six hook Jobs, their RBAC, the namespace `mp-upgrade-preflight`, the backup volume, the supported version rules |
 | `preflight/clusters/<cluster>/` | one folder per cluster: `config.yaml` (its settings and versions), `application.yaml` (the Application `mp-upgrade-preflight-<cluster>`, manual sync), `kustomization.yaml`. Now only `in-cluster` |
 | `preflight/test.sh` | offline tests of the above (no cluster) |
 | `postflight/` | the check after the upgrade, same layout as `preflight/`: `base/` (the Job, its RBAC, the namespace `mp-upgrade-postflight`, the script), `clusters/<cluster>/` (`config.yaml` with `TARGET_VERSION`, `application.yaml`: `mp-upgrade-postflight-<cluster>`, manual sync), `test.sh` |
@@ -41,18 +41,19 @@ kubectl -n argocd get applications -l 'tetrate.io/flow=install,tetrate.io/stage 
 ```
 
 To add a cluster: copy `preflight/clusters/in-cluster/` to `preflight/clusters/<name>/`, change `CLUSTER_NAME` and the versions in `config.yaml`, and the name, path and destination in `application.yaml`
-(`destination.name` is the cluster name in Argo CD). Add the cluster and its namespaces to `destinations` in `appproject.yaml`. A cluster without the MP (or without the CP) needs the Roles of `tsb` (or `istio-system`) taken out of `base/`, so copy the base files for it.
+(`destination.name` is the cluster name in Argo CD). Add the cluster and its namespaces to `destinations` in `appproject.yaml`. A cluster without the MP (or without the CP) needs the Roles of `tsb` (or `istio-system`) taken out of `base/`, so copy the base files for it. The same for a cluster without `image-sync` (no namespace `image-sync`): take the `image-sync` Role out of `rbac-image-check.yaml`; `image-check` then uses `IMAGE_NAMES`.
 
-The five steps come from the older `preflight/steps/` of this repo (they ran as one Application per step and per cluster). Here they are one Application, one namespace, and run in order.
+The steps come from the older `preflight/steps/` of this repo (they ran as one Application per step and per cluster). Here they are one Application, one namespace, and run in order.
 A FAIL stops the sync, so the later steps do not run. Nothing here changes the MP.
 
 | Wave | Step | What |
 |---|---|---|
 | 1 | `cluster-health` | nodes, storage, the MP and CP components, Postgres has a ready endpoint, the front envoy has an address, the registry answers |
 | 2 | `version-skew` | the versions that run now are the ones declared, and the target is newer and within the supported distance. The CP must not be newer than the MP |
-| 3 | `backup-postgres` | a `pg_dump` of the TSB database into the backup volume, verified (gzip, trailer, size, sha256, read back) |
-| 4 | `backup-k8s-objects` | the Tetrate, Istio, ESO and cert-manager objects as JSON into the backup volume |
-| 5 | `route-baseline` | a request to every route of the routed namespaces, kept as a CSV to compare after the upgrade |
+| 3 | `image-check` | every image of the target version is in the registry (a HEAD of each manifest: it copies and pulls nothing). The list comes from `image-sync` of the install (`image-sync/image-sync-images`, key = the target version), else `IMAGE_NAMES` from the config (a WARN: only those are checked). Missing images are named, with what to run |
+| 4 | `backup-postgres` | a `pg_dump` of the TSB database into the backup volume, verified (gzip, trailer, size, sha256, read back) |
+| 5 | `backup-k8s-objects` | the Tetrate, Istio, ESO and cert-manager objects as JSON into the backup volume |
+| 6 | `route-baseline` | a request to every route of the routed namespaces, kept as a CSV to compare after the upgrade |
 
 Some steps find nothing before the MP and CP exist (and `route-baseline` needs at least one route, for example the one of the CP traffic test). That is a FAIL of that step only.
 
@@ -65,6 +66,8 @@ Security: no Job has a permission on Secrets, none asks for a token, and the old
 Settings are in `preflight/clusters/in-cluster/config.yaml`. Check these first:
 
 - `version-skew-config`: `TSB_VERSION` is the target (1.14.3020). `MP_VERSION` and `CP_VERSIONS` are what runs now (1.14.3005). Each Job reads the real version and FAILS if it differs.
+- `image-check-config`: `IMAGE_REGISTRY_URL` is the registry as the pods see it. `IMAGE_NAMES` is the fallback list (the operator image) for a cluster where `image-sync` did not run.
+  It checks `TSB_VERSION` from `version-skew-config`, so the target version is set in one place. If images are missing, it names them: set `UPGRADE_VERSION` in `mp-install-argoCD-way/preflight/image-sync/config.yaml` to the target and sync `prereqs-image-sync` (it copies them, with the Tetrate credentials from Vault that exist only while it runs), then sync this Application again.
 - `cluster-health-config`: Postgres is the Service `postgres` in `datastores`. `ALLOW_SCALED_DOWN` is `true` for the lab: OAP at 0 replicas is a WARN, and so are the two connections the ControlPlane loses because of it (`managementPlaneConnection`, `telemetryStoreConnection`). The XCP edge must still be connected. Elasticsearch is not checked (a WARN).
 - `route-baseline-config`: `ROUTE_NAMESPACES` is `app-httpbin`.
 - `mp-upgrade-run`: `RUN_ID`. Change it to run all the steps again.
@@ -75,7 +78,7 @@ kubectl -n argocd apply -f mp-upgrade-argoCD-way/appproject.yaml                
 kubectl -n argocd apply -f mp-upgrade-argoCD-way/preflight/clusters/in-cluster/application.yaml
 argocd app sync mp-upgrade-preflight-in-cluster
 kubectl -n mp-upgrade-preflight get jobs
-kubectl -n mp-upgrade-preflight logs job/cluster-health          # then version-skew, backup-postgres, backup-k8s-objects, route-baseline
+kubectl -n mp-upgrade-preflight logs job/cluster-health          # then version-skew, image-check, backup-postgres, backup-k8s-objects, route-baseline
 kubectl -n mp-upgrade-preflight get cm mp-upgrade-<RUN_ID> -o yaml | yq '.data'      # one line per step: success or failed, the reason, the file and its sha256
 ```
 

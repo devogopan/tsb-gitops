@@ -252,7 +252,7 @@ Checks and backups first, then one line in the Application. The details and the 
 (cd mp-upgrade-argoCD-way/preflight && ./test.sh)
 kubectl -n argocd apply -f mp-upgrade-argoCD-way/appproject.yaml                      # its own project, once
 kubectl -n argocd apply -f mp-upgrade-argoCD-way/preflight/clusters/in-cluster/application.yaml
-argocd app sync mp-upgrade-preflight-in-cluster   # cluster-health, version-skew, backup-postgres, backup-k8s-objects, route-baseline
+argocd app sync mp-upgrade-preflight-in-cluster   # cluster-health, version-skew, image-check, backup-postgres, backup-k8s-objects, route-baseline
 kubectl -n mp-upgrade-preflight get cm mp-upgrade-<RUN_ID> -o yaml | yq '.data'                # every step: success
 kubectl -n tsb get secret -o custom-columns=NAME:.metadata.name,VERSION:.metadata.resourceVersion > /tmp/secrets-before.txt
 ```
