@@ -56,6 +56,18 @@ done
 section "2b the volume is not waited for before its first Job"
 eq  "the volume is in the wave of the first Job that mounts it (a Pending volume is Progressing, and it binds only when a pod mounts it)" "$(yq_all 'select(.kind == "Job") | select(.spec.template.spec.volumes[].persistentVolumeClaim.claimName == "mp-upgrade-backups") | .metadata.annotations["argocd.argoproj.io/sync-wave"]' | grep -v '^---$' | sort -n | head -1)" "$(yq_all 'select(.kind == "PersistentVolumeClaim") | .metadata.annotations["argocd.argoproj.io/sync-wave"]')"
 
+section "2c every ConfigMap a Job refers to exists, with the key"
+# Jobs name ConfigMaps in envFrom, in env (configMapKeyRef), and as volumes. A name left over from the old per-step configs fails here, not in the cluster.
+have=$(yq_all 'select(.kind == "ConfigMap") | .metadata.name' | grep -v '^---$' | sort -u)
+refs=$(jq_ '[.[] | select(.kind == "Job") | .spec.template.spec | ((.containers + (.initContainers // []))[] | ((.envFrom // [])[] | .configMapRef.name), ((.env // [])[] | .valueFrom.configMapKeyRef.name // empty)), ((.volumes // [])[] | .configMap.name // empty)] | unique | .[]')
+for r in $refs; do
+  yes "ConfigMap $r (used by a Job) is built"       sh -c "printf '%s\n' \"\$0\" | grep -qx \"\$1\"" "$have" "$r"
+done
+for pair in $(jq_ '[.[] | select(.kind == "Job") | .spec.template.spec.containers[] | (.env // [])[] | select(.valueFrom.configMapKeyRef) | .valueFrom.configMapKeyRef | "\(.name)/\(.key)"] | unique | .[]'); do
+  n="${pair%%/*}"; k="${pair#*/}"
+  yes "ConfigMap $n has the key $k"                 sh -c "jq -e --arg n \"\$0\" --arg k \"\$1\" '.[] | select(.kind == \"ConfigMap\" and .metadata.name == \$n) | .data | has(\$k)' $J | grep -q true" "$n" "$k"
+done
+
 section "3 security"
 KINDS=$(yq_all '[.kind] | .[0]' | grep -v '^---$' | sort -u)
 for k in $(yq_all 'select(.kind != "Namespace") | .kind' | grep -v '^---$' | sort -u); do

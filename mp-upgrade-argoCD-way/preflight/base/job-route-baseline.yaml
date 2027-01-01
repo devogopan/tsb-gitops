@@ -35,13 +35,13 @@ spec:
           ports:
             - {containerPort: 8000, name: metrics}
           env:
-            - {name: RUN_ID, valueFrom: {configMapKeyRef: {name: route-baseline-shared, key: RUN_ID}}}
-            - {name: SCRAPE_WAIT_SECONDS, valueFrom: {configMapKeyRef: {name: route-baseline-shared, key: SCRAPE_WAIT_SECONDS}}}
-            - {name: CONCURRENCY, valueFrom: {configMapKeyRef: {name: route-baseline-shared, key: CONCURRENCY}}}
-            - {name: TIMEOUT, valueFrom: {configMapKeyRef: {name: route-baseline-shared, key: TIMEOUT}}}
-            - {name: NAMESPACE_PREFIX, valueFrom: {configMapKeyRef: {name: route-baseline-shared, key: NAMESPACE_PREFIX}}}
-            - {name: ROUTE_NAMESPACES, valueFrom: {configMapKeyRef: {name: route-baseline-cluster, key: ROUTE_NAMESPACES}}}
-            - {name: BYPASS_LB, valueFrom: {configMapKeyRef: {name: route-baseline-cluster, key: BYPASS_LB}}}
+            - {name: RUN_ID, valueFrom: {configMapKeyRef: {name: mp-upgrade-run, key: RUN_ID}}}
+            - {name: SCRAPE_WAIT_SECONDS, valueFrom: {configMapKeyRef: {name: route-baseline-config, key: SCRAPE_WAIT_SECONDS}}}
+            - {name: CONCURRENCY, valueFrom: {configMapKeyRef: {name: route-baseline-config, key: CONCURRENCY}}}
+            - {name: TIMEOUT, valueFrom: {configMapKeyRef: {name: route-baseline-config, key: TIMEOUT}}}
+            - {name: NAMESPACE_PREFIX, valueFrom: {configMapKeyRef: {name: route-baseline-config, key: NAMESPACE_PREFIX}}}
+            - {name: ROUTE_NAMESPACES, valueFrom: {configMapKeyRef: {name: route-baseline-config, key: ROUTE_NAMESPACES}}}
+            - {name: BYPASS_LB, valueFrom: {configMapKeyRef: {name: route-baseline-config, key: BYPASS_LB}}}
           args:
             - "--concurrency=$(CONCURRENCY)"
             - "--timeout=$(TIMEOUT)"
