@@ -1,0 +1,31 @@
+# Lets the step image-check of the preflight read the image lists that this image-sync saves: ONE ConfigMap (image-sync-images), get only. No Secret.
+# It is here, not in the preflight, so that the preflight does not need this namespace (a cluster that does not use image-sync has none).
+# The subject is a ServiceAccount of the preflight namespace (mp-upgrade-image-check, made there); a binding may name a ServiceAccount that does not exist yet.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mp-upgrade-image-check-reader
+  namespace: mp-upgrade-image-sync
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - configmaps
+  resourceNames:
+  - image-sync-images
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mp-upgrade-image-check-reader
+  namespace: mp-upgrade-image-sync
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mp-upgrade-image-check-reader
+subjects:
+- kind: ServiceAccount
+  name: mp-upgrade-image-check
+  namespace: mp-upgrade-preflight

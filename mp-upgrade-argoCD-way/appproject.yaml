@@ -19,7 +19,6 @@ spec:
     - {server: https://kubernetes.default.svc, namespace: mp-upgrade-postflight}  # the Job and the ServiceAccount of the check after the upgrade
     - {server: https://kubernetes.default.svc, namespace: tsb}                    # read-only Roles of the checks
     - {server: https://kubernetes.default.svc, namespace: istio-system}           # read-only Roles of the checks
-    - {server: https://kubernetes.default.svc, namespace: image-sync}             # the read-only Role of image-check (one ConfigMap, the image lists)
     - {server: https://kubernetes.default.svc, namespace: datastores}             # the Role that lets backup-postgres reach the Postgres pod
   clusterResourceWhitelist:
     - {group: "", kind: Namespace}

@@ -1,0 +1,19 @@
+# THE VERSION OF THE UPGRADE. One version only: the version the MP is upgraded TO. Every other file of this folder that names a
+# version (the Application path, the preflight, the postflight, the image-sync) must say the same: ./test.sh checks each of them.
+# Its own copy of the render pipeline: nothing here is shared with mp-install-argoCD-way/install/.
+#
+# versions   the chart version that gets a folder under manifests/<env>/. Exactly one.
+#            To upgrade to a newer version: replace it here, run ./render.sh --all, ./test.sh, and change the version where test.sh says.
+# common     customization files applied to the version (none).
+# families   "<major>.<minor>" -> customization files for every version of that family.
+# patches    "<exact version>" -> customization files for that one version (none).
+#            The version gets: environments/<env>/values.yaml, then common, then its family, then its patches, in list order.
+#            A customization is a partial values file (*.yaml, merged under `spec:`) or a yq expression (*.yq).
+versions:
+  - 1.14.3020
+
+common: []
+
+families:
+  "1.14":
+    - customizations/1.14-certissuer.yq

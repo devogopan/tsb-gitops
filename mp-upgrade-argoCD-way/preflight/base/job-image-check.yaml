@@ -27,7 +27,7 @@ spec:
           args:
             - |
               # Every image of the target version must be in the registry. It only looks (HEAD of the manifest): it copies and pulls nothing.
-              # The list: the image lists of image-sync (ConfigMap image-sync-images, key = the target version), else IMAGE_NAMES from the config.
+              # The list: the image lists of the upgrade image-sync (ConfigMap image-sync-images, key = the target version), else IMAGE_NAMES from the config.
               set -u
               CM="mp-upgrade-${RUN_ID}"
               REASONS=""
@@ -53,7 +53,7 @@ spec:
                   LIST="$(for n in ${IMAGE_NAMES:-}; do echo "$n:${TSB_VERSION}"; done)"
                   if [ -n "$LIST" ]; then
                     SOURCE=config
-                    echo "WARN: no image list of ${TSB_VERSION} in ${IMAGE_SYNC_NAMESPACE}/image-sync-images (image-sync did not run for this version, or this cluster has none): only IMAGE_NAMES are checked"
+                    echo "WARN: no image list of ${TSB_VERSION} in ${IMAGE_SYNC_NAMESPACE}/image-sync-images (the upgrade image-sync did not run, or this cluster has none): only IMAGE_NAMES are checked"
                   else
                     fail "no image list for ${TSB_VERSION}: image-sync left none and IMAGE_NAMES is empty"
                   fi
@@ -66,7 +66,7 @@ spec:
                 if [ "$c" = "200" ]; then echo "PASS: $img"; else echo "MISSING: $img (HTTP ${c:-none})"; MISSING="${MISSING:+$MISSING }$img"; fi
               done
               if [ -n "$MISSING" ]; then
-                fail "$(echo $MISSING | wc -w | tr -d ' ') of $TOTAL images of ${TSB_VERSION} are not in ${IMAGE_REGISTRY_URL}: $MISSING. Run prereqs-image-sync (install flow), or mirror them with tctl install image-sync --version ${TSB_VERSION}"
+                fail "$(echo $MISSING | wc -w | tr -d ' ') of $TOTAL images of ${TSB_VERSION} are not in ${IMAGE_REGISTRY_URL}: $MISSING. Sync mp-upgrade-image-sync-<cluster> (it copies them), or mirror them with tctl install image-sync --version ${TSB_VERSION}"
               elif [ "$TOTAL" -gt 0 ]; then
                 echo "PASS: all $TOTAL images of ${TSB_VERSION} are in the registry (list from: $SOURCE)"
               fi

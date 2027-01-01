@@ -14,8 +14,10 @@ data:
   OAP_DEPLOYMENT: "oap"                           # in MP_NAMESPACE. Scaled to 0: the MP phase and the OAP component are WARN, not FAIL
   CP_OAP_DEPLOYMENT: "oap-deployment"             # in CP_NAMESPACE. Scaled to 0: the lost OAP connections are WARN, not FAIL
   CP_REQUIRE_CONNECTED: "true"                    # FAIL when the ControlPlane is not connected to the MP
+  # The next five are for a cluster with cert-manager, ESO and Vault (the lab). Empty (or CHECK_CERTIFICATES "false") skips that check: a cluster installed by hand may have none of them.
+  CHECK_CERTIFICATES: "true"                      # the cert-manager Certificates of tsb are Ready, none close to expiry
   ISSUERS: "vault-tsb-certs vault-istio-ca"
-  ESO_STORE: "vault-backend"
+  ESO_STORE: "vault-backend"                      # empty: the ClusterSecretStore and the ExternalSecrets of tsb are not checked
   VAULT_ADDR: "http://172.18.0.4:8200"            # as the pods see it
   ENVOY_ADDR: "envoy.tsb.svc.cluster.local:8443"  # the front envoy, through the Service
   RESTART_WARN: "5"

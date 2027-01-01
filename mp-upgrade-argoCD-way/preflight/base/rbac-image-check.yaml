@@ -1,4 +1,6 @@
-# image-check: read-only. It can read ONE ConfigMap (the image lists of image-sync) and write its result to the evidence ConfigMap. No Secret.
+# image-check: it writes its result to the evidence ConfigMap. No Secret. The read-only right to the one ConfigMap with the image lists
+# (image-sync-images) is given by the image-sync folder, in its own namespace (image-sync/base/rbac-image-check-reader.yaml):
+# without image-sync there is no such namespace, and this step then uses IMAGE_NAMES.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -30,37 +32,6 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: mp-upgrade-image-check-evidence
-subjects:
-- kind: ServiceAccount
-  name: mp-upgrade-image-check
-  namespace: mp-upgrade-preflight
----
-# Only the image lists that image-sync of the install saves. On a cluster without image-sync the namespace does not exist: the Job then
-# uses IMAGE_NAMES from its config, and this Role can be taken out of base/ for that cluster.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: mp-upgrade-image-check-reader
-  namespace: image-sync
-rules:
-- apiGroups:
-  - ''
-  resources:
-  - configmaps
-  resourceNames:
-  - image-sync-images
-  verbs:
-  - get
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: mp-upgrade-image-check-reader
-  namespace: image-sync
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: mp-upgrade-image-check-reader
 subjects:
 - kind: ServiceAccount
   name: mp-upgrade-image-check

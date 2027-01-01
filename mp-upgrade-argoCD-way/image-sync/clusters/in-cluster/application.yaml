@@ -1,0 +1,31 @@
+# Copies the TSB images of the upgrade version to the local registry, only if some are missing. ONE Application, manual sync:
+#   kubectl -n argocd apply -f mp-upgrade-argoCD-way/image-sync/appproject.yaml                      (once)
+#   kubectl -n argocd apply -f mp-upgrade-argoCD-way/image-sync/clusters/in-cluster/application.yaml
+#   argocd app sync mp-upgrade-image-sync-in-cluster
+# The Tetrate credentials come from Vault through ESO (ExternalSecret hooks) and exist only while the Job runs.
+# Needs: the namespace mp-upgrade-image-sync in the conditions of the ClusterSecretStore vault-backend.
+# Read the result: kubectl -n mp-upgrade-image-sync logs job/image-sync
+#                  kubectl -n mp-upgrade-image-sync get cm image-sync-images -o yaml | yq '.data | keys'
+# Another cluster: copy this folder (clusters/<name>), set its name below, and destination.name to the cluster name in Argo CD (instead of server).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mp-upgrade-image-sync-in-cluster
+  namespace: argocd
+  labels:
+    tetrate.io/flow: upgrade
+    tetrate.io/plane: mp
+    tetrate.io/stage: preflight
+spec:
+  project: mp-upgrade-images
+  source:
+    repoURL: git@github.com:devogopan/tsb-gitops.git
+    targetRevision: main
+    path: mp-upgrade-argoCD-way/image-sync/clusters/in-cluster
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: mp-upgrade-image-sync
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true

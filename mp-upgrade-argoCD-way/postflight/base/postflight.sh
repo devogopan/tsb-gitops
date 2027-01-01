@@ -8,7 +8,8 @@
 #   6 front envoy       answers over TLS and its certificate chain verifies against the public certificate of Y
 #   7 controlplane      (when CP_NAMESPACE is set) the XCP edge of the ControlPlane on this cluster is connected to the MP
 # OAP scaled to 0 (OAP_DEPLOYMENT, CP_OAP_DEPLOYMENT): the phase FAILED and the lost OAP connections are WARN, not FAIL. The XCP edge stays a FAIL.
-# It does not depend on the install: no mp-postflight, no install Application. It works on a cluster where TSB was installed by hand.
+# It does not depend on the install: no mp-postflight, no install Application. It works on a cluster where TSB was installed by hand:
+# an empty ISSUERS, ESO_STORE, VAULT_ADDR or ENVOY_ADDR, or CHECK_CERTIFICATES=false, skips that check (SKIP), for a cluster without cert-manager, ESO or Vault.
 # SECURITY: it never reads a Secret, never gets a Vault token and never prints a value. It reads status only.
 # PASS / WARN / FAIL lines. The result goes to ConfigMap mp-upgrade-postflight-last. Exit 1 on any FAIL.
 set -u
@@ -54,54 +55,75 @@ restarts="$(jq -r --argjson m "$RESTART_WARN" '[.items[] | .metadata.name as $p 
 if [ -z "$restarts" ]; then pass "workloads: no container restarted more than $RESTART_WARN times"; else warn "workloads: many restarts: $restarts"; fi
 
 # ---------- 3. certificates ----------
-kubectl -n "$NS" get certificate -o json > "$D/certs.json" 2>/dev/null
-nc="$(jq '.items | length' "$D/certs.json")"
-notrdy="$(jq -r '[.items[] | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | "\(.metadata.name)(\(([.status.conditions[]? | select(.type == "Ready")][0].message // "no Ready condition") | .[0:120]))"] | join(" ")' "$D/certs.json")"
-if [ "$nc" -gt 0 ] && [ -z "$notrdy" ]; then pass "certificates: all $nc Certificates Ready in $NS"; else fail "certificates: not Ready: ${notrdy:-none found}"; fi
-soon="$(jq -r --argjson w "$EXPIRY_WARN_DAYS" '[.items[] | select(.status.notAfter) | {n: .metadata.name, d: (((.status.notAfter | fromdateiso8601) - now) / 86400 | floor)} | select(.d < $w) | "\(.n)(\(.d)d)"] | join(" ")' "$D/certs.json")"
-gone="$(jq -r '[.items[] | select(.status.notAfter) | {n: .metadata.name, d: (((.status.notAfter | fromdateiso8601) - now) / 86400 | floor)} | select(.d < 3) | "\(.n)(\(.d)d)"] | join(" ")' "$D/certs.json")"
-if [ -n "$gone" ]; then fail "certificates: expire in less than 3 days: $gone"
-elif [ -n "$soon" ]; then warn "certificates: expire in less than $EXPIRY_WARN_DAYS days: $soon"
-else pass "certificates: none expires within $EXPIRY_WARN_DAYS days"; fi
+if [ "${CHECK_CERTIFICATES:-true}" = true ]; then
+  kubectl -n "$NS" get certificate -o json > "$D/certs.json" 2>/dev/null
+  nc="$(jq '.items | length' "$D/certs.json")"
+  notrdy="$(jq -r '[.items[] | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | "\(.metadata.name)(\(([.status.conditions[]? | select(.type == "Ready")][0].message // "no Ready condition") | .[0:120]))"] | join(" ")' "$D/certs.json")"
+  if [ "$nc" -gt 0 ] && [ -z "$notrdy" ]; then pass "certificates: all $nc Certificates Ready in $NS"; else fail "certificates: not Ready: ${notrdy:-none found}"; fi
+  soon="$(jq -r --argjson w "$EXPIRY_WARN_DAYS" '[.items[] | select(.status.notAfter) | {n: .metadata.name, d: (((.status.notAfter | fromdateiso8601) - now) / 86400 | floor)} | select(.d < $w) | "\(.n)(\(.d)d)"] | join(" ")' "$D/certs.json")"
+  gone="$(jq -r '[.items[] | select(.status.notAfter) | {n: .metadata.name, d: (((.status.notAfter | fromdateiso8601) - now) / 86400 | floor)} | select(.d < 3) | "\(.n)(\(.d)d)"] | join(" ")' "$D/certs.json")"
+  if [ -n "$gone" ]; then fail "certificates: expire in less than 3 days: $gone"
+  elif [ -n "$soon" ]; then warn "certificates: expire in less than $EXPIRY_WARN_DAYS days: $soon"
+  else pass "certificates: none expires within $EXPIRY_WARN_DAYS days"; fi
+else
+  echo "SKIP: certificates: CHECK_CERTIFICATES is not true (no cert-manager Certificates in this MP)"
+fi
 
 # ---------- 4. issuers and ESO ----------
-for iss in $ISSUERS; do
+[ -n "${ISSUERS:-}" ] || echo "SKIP: issuers: ISSUERS is empty (no cert-manager ClusterIssuers to check)"
+for iss in ${ISSUERS:-}; do
   r="$(kubectl get clusterissuer "$iss" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
   if [ "$r" = "True" ]; then pass "issuer: ClusterIssuer $iss is Ready"; else fail "issuer: ClusterIssuer $iss is not Ready (status '${r:-missing}')"; fi
 done
-r="$(kubectl get clustersecretstore "$ESO_STORE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
-if [ "$r" = "True" ]; then pass "eso: ClusterSecretStore $ESO_STORE is Ready"; else fail "eso: ClusterSecretStore $ESO_STORE is not Ready (status '${r:-missing}')"; fi
-kubectl -n "$NS" get externalsecret -o json > "$D/es.json" 2>/dev/null
-notsync="$(jq -r '[.items[] | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | "\(.metadata.name)(\(([.status.conditions[]? | select(.type == "Ready")][0].message // "no Ready condition") | .[0:120]))"] | join(" ")' "$D/es.json")"
-ne="$(jq '.items | length' "$D/es.json")"
-if [ "$ne" -gt 0 ] && [ -z "$notsync" ]; then pass "eso: all $ne ExternalSecrets in $NS are synced"; else fail "eso: ExternalSecrets not synced in $NS: ${notsync:-none found}"; fi
+if [ -n "${ESO_STORE:-}" ]; then
+  r="$(kubectl get clustersecretstore "$ESO_STORE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
+  if [ "$r" = "True" ]; then pass "eso: ClusterSecretStore $ESO_STORE is Ready"; else fail "eso: ClusterSecretStore $ESO_STORE is not Ready (status '${r:-missing}')"; fi
+  kubectl -n "$NS" get externalsecret -o json > "$D/es.json" 2>/dev/null
+  notsync="$(jq -r '[.items[] | select(([.status.conditions[]? | select(.type == "Ready" and .status == "True")] | length) == 0) | "\(.metadata.name)(\(([.status.conditions[]? | select(.type == "Ready")][0].message // "no Ready condition") | .[0:120]))"] | join(" ")' "$D/es.json")"
+  ne="$(jq '.items | length' "$D/es.json")"
+  if [ "$ne" -gt 0 ] && [ -z "$notsync" ]; then pass "eso: all $ne ExternalSecrets in $NS are synced"; else fail "eso: ExternalSecrets not synced in $NS: ${notsync:-none found}"; fi
+else
+  echo "SKIP: eso: ESO_STORE is empty (no External Secrets Operator: the ClusterSecretStore and the ExternalSecrets are not checked)"
+fi
 
 # ---------- 5. vault ----------
-code="$(curl -s --max-time 10 -o "$D/vault.json" -w '%{http_code}' "$VAULT_ADDR/v1/sys/health" 2>/dev/null || true)"
-case "$code" in
-  200) pass "vault: $VAULT_ADDR reachable, initialized, unsealed" ;;
-  429) warn "vault: $VAULT_ADDR is a standby node" ;;
-  503) fail "vault: $VAULT_ADDR is sealed" ;;
-  501) fail "vault: $VAULT_ADDR is not initialized" ;;
-  *)   fail "vault: $VAULT_ADDR not reachable from the cluster (answered '${code:-none}')" ;;
-esac
-
-# ---------- 6. front envoy ----------
-http="$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' "https://$ENVOY_ADDR/" 2>/dev/null || true)"
-case "$http" in
-  000|"") fail "envoy: https://$ENVOY_ADDR/ does not answer" ;;
-  5??)    fail "envoy: https://$ENVOY_ADDR/ answered $http" ;;
-  *)      pass "envoy: https://$ENVOY_ADDR/ answers (HTTP $http)" ;;
-esac
-curl -s --max-time 10 "$VAULT_ADDR/v1/pki_tsb_certs/ca/pem" > "$D/y.pem" 2>/dev/null
-if command -v openssl >/dev/null 2>&1 && [ -s "$D/y.pem" ]; then
-  out="$(echo | openssl s_client -connect "$ENVOY_ADDR" -CAfile "$D/y.pem" -partial_chain 2>/dev/null | grep -E 'Verify return code|Verification' | head -1)"
-  case "$out" in
-    *"return code: 0"*|*"Verification: OK"*) pass "envoy: the certificate served by the front envoy verifies against Y" ;;
-    *) fail "envoy: the certificate served by the front envoy does not verify against Y (${out:-no answer})" ;;
+if [ -n "${VAULT_ADDR:-}" ]; then
+  code="$(curl -s --max-time 10 -o "$D/vault.json" -w '%{http_code}' "$VAULT_ADDR/v1/sys/health" 2>/dev/null || true)"
+  case "$code" in
+    200) pass "vault: $VAULT_ADDR reachable, initialized, unsealed" ;;
+    429) warn "vault: $VAULT_ADDR is a standby node" ;;
+    503) fail "vault: $VAULT_ADDR is sealed" ;;
+    501) fail "vault: $VAULT_ADDR is not initialized" ;;
+    *)   fail "vault: $VAULT_ADDR not reachable from the cluster (answered '${code:-none}')" ;;
   esac
 else
-  warn "envoy: certificate chain not checked (no openssl, or Vault did not return the certificate of Y)"
+  echo "SKIP: vault: VAULT_ADDR is empty (no Vault to check)"
+fi
+
+# ---------- 6. front envoy ----------
+if [ -n "${ENVOY_ADDR:-}" ]; then
+  http="$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' "https://$ENVOY_ADDR/" 2>/dev/null || true)"
+  case "$http" in
+    000|"") fail "envoy: https://$ENVOY_ADDR/ does not answer" ;;
+    5??)    fail "envoy: https://$ENVOY_ADDR/ answered $http" ;;
+    *)      pass "envoy: https://$ENVOY_ADDR/ answers (HTTP $http)" ;;
+  esac
+  if [ -n "${VAULT_ADDR:-}" ]; then
+    curl -s --max-time 10 "$VAULT_ADDR/v1/pki_tsb_certs/ca/pem" > "$D/y.pem" 2>/dev/null
+    if command -v openssl >/dev/null 2>&1 && [ -s "$D/y.pem" ]; then
+      out="$(echo | openssl s_client -connect "$ENVOY_ADDR" -CAfile "$D/y.pem" -partial_chain 2>/dev/null | grep -E 'Verify return code|Verification' | head -1)"
+      case "$out" in
+        *"return code: 0"*|*"Verification: OK"*) pass "envoy: the certificate served by the front envoy verifies against Y" ;;
+        *) fail "envoy: the certificate served by the front envoy does not verify against Y (${out:-no answer})" ;;
+      esac
+    else
+      warn "envoy: certificate chain not checked (no openssl, or Vault did not return the certificate of Y)"
+    fi
+  else
+    echo "SKIP: envoy: certificate chain not checked (VAULT_ADDR is empty: the certificate of Y is read from Vault)"
+  fi
+else
+  echo "SKIP: envoy: ENVOY_ADDR is empty (front envoy not checked)"
 fi
 
 # ---------- 7. controlplane ----------

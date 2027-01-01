@@ -1,0 +1,25 @@
+# The Argo CD project of the upgrade's image-sync. Its own project: not the install's (tsb, mp-install-prereqs).
+# Apply by hand once:  kubectl -n argocd apply -f mp-upgrade-argoCD-way/image-sync/appproject.yaml     Not managed by any Application.
+#
+# What it allows: the objects of base/ in the namespace mp-upgrade-image-sync, and the Namespace itself. The Tetrate credentials are ExternalSecrets
+# (external-secrets.io): ESO makes the Secrets, Argo CD never applies a Secret (none is allowed here).
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: mp-upgrade-images
+  namespace: argocd
+spec:
+  description: Copies the images of the upgrade version into the registry
+  sourceRepos:
+    - git@github.com:devogopan/tsb-gitops.git
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: mp-upgrade-image-sync}
+  clusterResourceWhitelist:
+    - {group: "", kind: Namespace}
+  namespaceResourceWhitelist:
+    - {group: "", kind: ServiceAccount}
+    - {group: "", kind: ConfigMap}
+    - {group: rbac.authorization.k8s.io, kind: Role}
+    - {group: rbac.authorization.k8s.io, kind: RoleBinding}
+    - {group: batch, kind: Job}
+    - {group: external-secrets.io, kind: ExternalSecret}

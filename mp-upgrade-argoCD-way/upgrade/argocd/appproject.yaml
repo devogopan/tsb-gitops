@@ -1,0 +1,27 @@
+# The Argo CD project that applies the MP upgrade. Its own project: the install team's projects (mp-install-prereqs, cp-install, tsb) are not used.
+# Apply by hand once, before the Application:  kubectl -n argocd apply -f mp-upgrade-argoCD-way/upgrade/argocd/appproject.yaml
+# Not managed by any Application.
+#
+# What it allows, and nothing more: the seven kinds of the rendered MP (CRD, ClusterRole, ClusterRoleBinding, ServiceAccount, Service, Deployment,
+# ManagementPlane), in the namespace tsb only. No Secret, no Namespace (the MP namespace exists: this is an upgrade).
+# Another cluster: add its server (or name) to destinations.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: mp-upgrade-apply
+  namespace: argocd
+spec:
+  description: Applies the rendered Management Plane of the upgrade version
+  sourceRepos:
+    - git@github.com:devogopan/tsb-gitops.git
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: tsb}
+  clusterResourceWhitelist:
+    - {group: apiextensions.k8s.io, kind: CustomResourceDefinition}
+    - {group: rbac.authorization.k8s.io, kind: ClusterRole}
+    - {group: rbac.authorization.k8s.io, kind: ClusterRoleBinding}
+  namespaceResourceWhitelist:
+    - {group: "", kind: ServiceAccount}
+    - {group: "", kind: Service}
+    - {group: apps, kind: Deployment}
+    - {group: install.tetrate.io, kind: ManagementPlane}

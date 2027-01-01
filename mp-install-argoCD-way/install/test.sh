@@ -209,7 +209,7 @@ for f in $CHK/job.yaml $ISY/job.yaml; do
   no  "$n: the script never asks for a token"                     grep -Eq 'create token|X-Vault-Token|auth/kubernetes/login' $f
   no  "$n: the script never prints a secret variable"             grep -Eq 'echo[^|;]*\$\{?(PGPASSWORD|ELASTIC_PASSWORD|TCTL_IMAGE_SYNC_APIKEY|JWT|TOKEN)' $f
 done
-eq "ClusterSecretStore is limited to the namespaces that need it" "cp-preflight,image-sync,istio-system,mp-preflight,tsb" "$(yq -r '.spec.conditions[0].namespaces | sort | join(",")' $PRE/prereqs/eso-store/clustersecretstore.yaml)"
+eq "ClusterSecretStore is limited to the namespaces that need it" "cp-preflight,image-sync,istio-system,mp-preflight,mp-upgrade-image-sync,tsb" "$(yq -r '.spec.conditions[0].namespaces | sort | join(",")' $PRE/prereqs/eso-store/clustersecretstore.yaml)"
 eq "the check sees the image lists only in the image-sync namespace, one ConfigMap" "image-sync-images" "$(yq -r 'select(.kind == "Role" and .metadata.namespace == "image-sync") | .rules[0].resourceNames[0]' $CHK/rbac.yaml | grep -v '^---$')"
 no "no Secret is rendered or stored in Git (manifests, values, secrets/)" grep -rq '^kind: Secret$' manifests values secrets
 

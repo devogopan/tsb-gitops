@@ -39,7 +39,7 @@ eq  "the project is not one of the install projects" "0" "$(yq -r '.metadata.nam
 eq  "the project allows only the repo of this Application" "$(yq -r '.spec.source.repoURL' $APP)" "$(yq -r '.spec.sourceRepos | join(" ")' $PRJ)"
 eq  "the project does not allow Secrets"            "0" "$(yq -r '(.spec.namespaceResourceWhitelist + .spec.clusterResourceWhitelist)[] | .kind' $PRJ | grep -Ecx 'Secret|\*')"
 eq  "the project allows no Tetrate, Istio, ESO or cert-manager kinds" "0" "$(yq -r '(.spec.namespaceResourceWhitelist + .spec.clusterResourceWhitelist)[] | .group' $PRJ | grep -Ec 'tetrate|istio|external-secrets|cert-manager')"
-eq  "the project destinations are the namespaces of the objects" "datastores image-sync istio-system mp-upgrade-postflight mp-upgrade-preflight tsb" "$(yq -r '.spec.destinations[].namespace' $PRJ | sort -u | tr '\n' ' ' | sed 's/ $//')"
+eq  "the project destinations are the namespaces of the objects" "datastores istio-system mp-upgrade-postflight mp-upgrade-preflight tsb" "$(yq -r '.spec.destinations[].namespace' $PRJ | sort -u | tr '\n' ' ' | sed 's/ $//')"
 
 section "2 steps and order"
 exp=1
@@ -89,13 +89,13 @@ esac
 STUB
 chmod +x $IC/bin/kubectl $IC/bin/curl
 printf 'tsboperator-server:1.14.3020\ntsb-front-envoy:1.14.3020\nxcp:1.14.3020\n' > $IC/list
-icrun() { env PATH=$IC/bin:$PATH RUN_ID=run-001 TSB_VERSION=1.14.3020 IMAGE_REGISTRY_URL=http://r:5000 IMAGE_SYNC_NAMESPACE=image-sync IMAGE_NAMES=tsboperator-server "$@" sh $IC/ic.sh 2>&1; }
+icrun() { env PATH=$IC/bin:$PATH RUN_ID=run-001 TSB_VERSION=1.14.3020 IMAGE_REGISTRY_URL=http://r:5000 IMAGE_SYNC_NAMESPACE=mp-upgrade-image-sync IMAGE_NAMES=tsboperator-server "$@" sh $IC/ic.sh 2>&1; }
 o="$(LISTFILE=$IC/list icrun)"
 eq  "all images present (list of image-sync): RESULT success" "1" "$(printf '%s\n' "$o" | grep -c '^RESULT: success')"
 eq  "all images present: 3 images looked up"        "3" "$(printf '%s\n' "$o" | grep -c '^PASS: [a-z-]*:1.14.3020')"
 o="$(LISTFILE=$IC/list ABSENT=xcp icrun)"
 eq  "one image missing: RESULT failed"              "1" "$(printf '%s\n' "$o" | grep -c '^RESULT: failed')"
-yes "one image missing: the FAIL names it and says what to run" sh -c "printf '%s\n' \"\$0\" | grep -q '^FAIL: 1 of 3 images of 1.14.3020 are not in http://r:5000: xcp:1.14.3020.*prereqs-image-sync'" "$o"
+yes "one image missing: the FAIL names it and says what to run" sh -c "printf '%s\n' \"\$0\" | grep -q '^FAIL: 1 of 3 images of 1.14.3020 are not in http://r:5000: xcp:1.14.3020.*mp-upgrade-image-sync'" "$o"
 o="$(LISTFILE=$IC/none icrun)"
 eq  "no image-sync list: falls back to IMAGE_NAMES (1 image), with a WARN" "1" "$(printf '%s\n' "$o" | grep -c '^WARN: no image list')"
 eq  "no image-sync list, image present: RESULT success" "1" "$(printf '%s\n' "$o" | grep -c '^RESULT: success')"
@@ -111,7 +111,7 @@ KINDS=$(yq_all '[.kind] | .[0]' | grep -v '^---$' | sort -u)
 for k in $(yq_all 'select(.kind != "Namespace") | .kind' | grep -v '^---$' | sort -u); do
   yes "the project allows the kind $k"             sh -c "yq -r '(.spec.namespaceResourceWhitelist + .spec.clusterResourceWhitelist)[] | .kind' $PRJ | grep -qx $k"
 done
-eq  "image-check reads exactly one ConfigMap in image-sync (image-sync-images), get only" "get image-sync-images" "$(jq_ '[.[] | select(.kind == "Role" and .metadata.namespace == "image-sync") | .rules[] | ((.verbs | join(",")) + " " + (.resourceNames | join(",")))] | join(";")')"
+eq  "the preflight builds nothing in the image-sync namespace" "0" "$(jq_ '[.[] | select(.metadata.namespace == "mp-upgrade-image-sync")] | length')"
 no  "no Secret object"                              sh -c "grep -q '^kind: Secret' $OUT"
 eq  "no Role or ClusterRole can read core Secrets (or '*' in the core group)" "0" "$(jq_ '[.[] | select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select((.apiGroups | index("")) != null) | select((.resources | index("secrets")) != null or (.resources | index("*")) != null)] | length')"
 eq  "no write verb except configmaps (evidence) and pods/exec (Postgres dump)" "0" "$(jq_ '[.[] | select(.kind == "Role" or .kind == "ClusterRole") | .rules[] | select(any(.verbs[]; . == "create" or . == "update" or . == "patch" or . == "delete")) | select(((.resources | index("configmaps")) == null) and ((.resources | index("pods/exec")) == null))] | length')"
@@ -122,7 +122,7 @@ eq  "SECRET_NAMESPACES is empty (no Secret metadata)" "" "$(yq_all 'select(.meta
 no  "no password in any config"                     sh -c "grep -Eqi 'password: |PGPASSWORD=[^\"\$]' $OUT"
 
 section "4 names (must not collide with the old preflight steps or the MP)"
-eq  "everything namespaced is in mp-upgrade-preflight, tsb, istio-system, datastores or image-sync" "datastores image-sync istio-system mp-upgrade-preflight tsb" "$(yq_all 'select(.kind != "Namespace" and .metadata.namespace != null) | .metadata.namespace' | grep -v '^---$' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+eq  "everything namespaced is in mp-upgrade-preflight, tsb, istio-system or datastores (nothing in the image-sync namespace: a cluster without image-sync has none)" "datastores istio-system mp-upgrade-preflight tsb" "$(yq_all 'select(.kind != "Namespace" and .metadata.namespace != null) | .metadata.namespace' | grep -v '^---$' | sort -u | tr '\n' ' ' | sed 's/ $//')"
 no  "no object in the namespace preflight"          sh -c "yq -N '.metadata.namespace' $OUT | grep -qx preflight"
 eq  "every Role, RoleBinding and ClusterRole name starts with mp-upgrade-" "0" "$(yq_all 'select(.kind == "Role" or .kind == "RoleBinding" or .kind == "ClusterRole" or .kind == "ClusterRoleBinding") | .metadata.name' | grep -v '^---$' | grep -vc '^mp-upgrade-' | tr -d ' ')"
 eq  "the backup volume is never pruned or deleted"  "Prune=false,Delete=false" "$(yq_all 'select(.kind == "PersistentVolumeClaim") | .metadata.annotations["argocd.argoproj.io/sync-options"]')"
@@ -137,8 +137,7 @@ RUN=$(yq_all 'select(.metadata.name == "mp-upgrade-run") | .data.RUN_ID')
 yes "RUN_ID is lower-case letters, digits and '-'"  sh -c "echo '$RUN' | grep -Eqx '[a-z0-9-]+'"
 VS=$(yq_all 'select(.metadata.name == "version-skew-config")')
 TO=$(echo "$VS" | yq -r '.data.TSB_VERSION'); NOW=$(echo "$VS" | yq -r '.data.MP_VERSION')
-yes "TSB_VERSION is a version rendered for the MP"  sh -c "yq -r '.versions[]' ../../mp-install-argoCD-way/install/versions.yaml | grep -qx '$TO'"
-yes "MP_VERSION is a version rendered for the MP"   sh -c "yq -r '.versions[]' ../../mp-install-argoCD-way/install/versions.yaml | grep -qx '$NOW'"
+eq  "TSB_VERSION is the one version of the upgrade (upgrade/versions.yaml)" "$(yq -r '.versions[0]' ../upgrade/versions.yaml)" "$TO"
 eq  "CP_VERSIONS names this cluster"                "in-cluster" "$(echo "$VS" | yq -r '.data.CP_VERSIONS' | tr ' ' '\n' | cut -d= -f1 | grep -x in-cluster)"
 eq  "the Postgres namespace is the same in the health check and the dump" "$(yq_all 'select(.metadata.name == "backup-postgres-config") | .data.POSTGRES_NAMESPACE')" "$(yq_all 'select(.metadata.name == "cluster-health-config") | .data.POSTGRES_NAMESPACE')"
 eq  "BACKUP_LIMIT_MB equals the volume size (Mi)"   "250" "$(yq_all 'select(.metadata.name == "backup-postgres-config") | .data.BACKUP_LIMIT_MB')"

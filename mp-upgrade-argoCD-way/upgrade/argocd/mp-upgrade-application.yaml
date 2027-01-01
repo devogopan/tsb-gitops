@@ -1,0 +1,43 @@
+# The MP upgrade: applies the rendered Management Plane of the upgrade version (manifests/in-cluster/<version>/). Manual sync, by hand:
+#   kubectl -n argocd apply -f mp-upgrade-argoCD-way/upgrade/argocd/appproject.yaml          (once)
+#   kubectl -n argocd apply -f mp-upgrade-argoCD-way/upgrade/argocd/mp-upgrade-application.yaml
+#   argocd app diff mp-upgrade-in-cluster        only the operator image and two labels are different
+#   argocd app sync mp-upgrade-in-cluster
+# Run the image-sync and the preflight first, and the postflight after: UPGRADE-MP.md, in the folder above.
+#
+# It is not the install's Application. If the install's Application "mp" exists (TSB installed by mp-install-argoCD-way), retire it first and WITHOUT cascade:
+#   kubectl -n argocd delete application mp        (no finalizer on it: the MP keeps running)
+# Two Applications on the same objects would fight, and a sync of "mp" would take the MP back to the install version.
+# A cluster where TSB was installed by hand has no "mp": this Application then takes over the existing objects at its first sync.
+#
+# THE VERSION: the path, and versions.yaml of this folder. One version only, ./test.sh checks that they agree with the preflight, postflight and image-sync.
+# No finalizer and no automated sync: deleting this Application leaves the MP running, and nothing changes until you sync.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mp-upgrade-in-cluster
+  namespace: argocd
+  labels:
+    tetrate.io/flow: upgrade
+    tetrate.io/plane: mp
+    tetrate.io/stage: upgrade
+spec:
+  project: mp-upgrade-apply
+  source:
+    repoURL: git@github.com:devogopan/tsb-gitops.git
+    targetRevision: main
+    path: mp-upgrade-argoCD-way/upgrade/manifests/in-cluster/1.14.3020
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tsb
+  syncPolicy:
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 3
+      backoff: {duration: 30s, factor: 2, maxDuration: 5m}
+  ignoreDifferences:
+    - group: install.tetrate.io
+      kind: ManagementPlane
+      jsonPointers:
+        - /status

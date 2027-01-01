@@ -20,11 +20,11 @@ Run every command from `tsb-gitops/` unless a `cd` says otherwise. Argo CD pulls
 
 ## Find the Applications
 
-Every Application has three labels, so the install and the upgrade are told apart: `tetrate.io/flow` (`install`, `upgrade`), `tetrate.io/plane` (`prereqs`, `mp`, `cp`), `tetrate.io/stage` (`preflight`, `install`, `postflight`).
+Every Application has three labels, so the install and the upgrade are told apart: `tetrate.io/flow` (`install`, `upgrade`), `tetrate.io/plane` (`prereqs`, `mp`, `cp`), `tetrate.io/stage` (`preflight`, `install`, `postflight`; `upgrade` for the Application that applies the upgrade).
 
 ```bash
 argocd app list -l tetrate.io/flow=install                                   # the 12 install Applications
-argocd app list -l tetrate.io/flow=upgrade                                   # the upgrade checks
+argocd app list -l tetrate.io/flow=upgrade                                   # the upgrade (image-sync, checks, apply, postflight)
 kubectl -n argocd get applications -l tetrate.io/plane=cp --show-labels
 kubectl -n argocd get applications -l 'tetrate.io/flow=install,tetrate.io/stage in (preflight,postflight)'
 ```
@@ -195,10 +195,11 @@ kubectl -n istio-system delete secret cluster-service-account mp-certs es-certs 
 curl -sk -u admin:<password> -X DELETE https://<envoy-ip>:8443/v2/organizations/tetrate/clusters/<CLUSTER_NAME>
 curl -sk -u admin:<password> -X DELETE https://<envoy-ip>:8443/v2/organizations/tetrate/serviceaccounts/auto-cluster-<CLUSTER_NAME>
 
-# the MP upgrade checks (this deletes the backup volume: copy the backups out first)
-argocd app delete mp-upgrade-preflight-in-cluster mp-upgrade-postflight-in-cluster --cascade -y
-kubectl -n argocd delete appproject mp-upgrade --ignore-not-found
-kubectl delete ns mp-upgrade-preflight mp-upgrade-postflight --ignore-not-found
+# the MP upgrade (this deletes the backup volume: copy the backups out first). The Application that applies it has no finalizer: kubectl, no cascade
+kubectl -n argocd delete application mp-upgrade-in-cluster --ignore-not-found
+argocd app delete mp-upgrade-preflight-in-cluster mp-upgrade-postflight-in-cluster mp-upgrade-image-sync-in-cluster --cascade -y
+kubectl -n argocd delete appproject mp-upgrade mp-upgrade-images mp-upgrade-apply --ignore-not-found
+kubectl delete ns mp-upgrade-preflight mp-upgrade-postflight mp-upgrade-image-sync --ignore-not-found
 kubectl delete clusterrole,clusterrolebinding mp-upgrade-cluster-health mp-upgrade-backup-k8s-objects mp-upgrade-route-baseline mp-upgrade-postflight --ignore-not-found
 
 # 3, 2: MP postflight, then the MP
@@ -228,7 +229,7 @@ kubectl get crd -o name | grep -E 'cert-manager|external-secrets' | xargs kubect
 kubectl get crd -o name | grep -E 'tetrate\.io|istio\.io' | xargs kubectl delete
 
 # the Argo CD projects (last: a project with an Application in it cannot be deleted). The next run applies them again in steps 1 and 5.
-kubectl -n argocd delete appproject tsb mp-install-prereqs cp-install mp-upgrade --ignore-not-found
+kubectl -n argocd delete appproject tsb mp-install-prereqs cp-install mp-upgrade mp-upgrade-images mp-upgrade-apply --ignore-not-found
 ```
 
 `kubectl delete ns tsb istio-system` only if nothing else is in them. On macOS `xargs -r` is not available (an error on an empty list is fine).
@@ -246,31 +247,42 @@ curl -sk -u admin:<password> https://<envoy-ip>:8443/v2/organizations/tetrate/cl
 
 ## 8. Upgrade the MP to 1.14.3020 (after steps 1 to 6)
 
-Checks and backups first, then one line in the Application. The details and the reasons are in `mp-upgrade-argoCD-way/UPGRADE-MP.md`.
+The upgrade is its own set of folders, Applications, projects and namespaces, all in `mp-upgrade-argoCD-way/`. You edit nothing in the install folders.
+The details and the reasons are in `mp-upgrade-argoCD-way/UPGRADE-MP.md`. The one version is `mp-upgrade-argoCD-way/upgrade/versions.yaml`.
 
 ```bash
+# 8.1 the images (Tetrate login from Vault, only while the Job runs)
+(cd mp-upgrade-argoCD-way/image-sync && ./test.sh)
+kubectl -n argocd apply -f mp-upgrade-argoCD-way/image-sync/appproject.yaml                      # once
+kubectl -n argocd apply -f mp-upgrade-argoCD-way/image-sync/clusters/in-cluster/application.yaml
+argocd app sync mp-upgrade-image-sync-in-cluster                 # the namespace mp-upgrade-image-sync must be in the ClusterSecretStore vault-backend (synced once)
+
+# 8.2 the checks and backups
 (cd mp-upgrade-argoCD-way/preflight && ./test.sh)
-kubectl -n argocd apply -f mp-upgrade-argoCD-way/appproject.yaml                      # its own project, once
+kubectl -n argocd apply -f mp-upgrade-argoCD-way/appproject.yaml                                 # once
 kubectl -n argocd apply -f mp-upgrade-argoCD-way/preflight/clusters/in-cluster/application.yaml
 argocd app sync mp-upgrade-preflight-in-cluster   # cluster-health, version-skew, image-check, backup-postgres, backup-k8s-objects, route-baseline
-kubectl -n mp-upgrade-preflight get cm mp-upgrade-<RUN_ID> -o yaml | yq '.data'                # every step: success
+kubectl -n mp-upgrade-preflight get cm mp-upgrade-<RUN_ID> -o yaml | yq '.data'                  # every step: success
 kubectl -n tsb get secret -o custom-columns=NAME:.metadata.name,VERSION:.metadata.resourceVersion > /tmp/secrets-before.txt
-```
 
-Edit two files and push them in one commit: the `path` of `mp-install-argoCD-way/install/argocd/mp-application.yaml` (3005 to 3020) and
-`EXPECTED_VERSION` in `mp-install-argoCD-way/postflight/config.yaml`. Then:
+# 8.3 the upgrade. Retire the install's Application first, without cascade (no "mp" on a cluster where TSB was installed by hand)
+(cd mp-upgrade-argoCD-way/upgrade && ./test.sh)
+kubectl -n argocd delete application mp
+kubectl -n argocd apply -f mp-upgrade-argoCD-way/upgrade/argocd/appproject.yaml                  # once
+kubectl -n argocd apply -f mp-upgrade-argoCD-way/upgrade/argocd/mp-upgrade-application.yaml
+argocd app diff mp-upgrade-in-cluster                            # only the operator image and two labels
+argocd app sync mp-upgrade-in-cluster
+kubectl -n tsb get managementplane managementplane -o yaml | yq '.status.tsbVersion, .status.phase'      # v1.14.3020, INSTALLED (FAILED with OAP at 0)
 
-```bash
-kubectl -n argocd apply -f mp-install-argoCD-way/install/argocd/mp-application.yaml
-argocd app diff mp                               # only the operator image and two labels
-argocd app sync mp
-kubectl -n tsb get managementplane managementplane -o yaml | yq '.status.tsbVersion, .status.phase'      # v1.14.3020, INSTALLED
-# set TARGET_VERSION in mp-upgrade-argoCD-way/postflight/clusters/in-cluster/config.yaml (1.14.3020), push, then the check of the upgrade (its own namespace):
+# 8.4 the check after the upgrade (one run, no CronJob)
+(cd mp-upgrade-argoCD-way/postflight && ./test.sh)
 kubectl -n argocd apply -f mp-upgrade-argoCD-way/postflight/clusters/in-cluster/application.yaml
 argocd app sync mp-upgrade-postflight-in-cluster
-kubectl -n mp-upgrade-postflight logs job/mp-upgrade-postflight                  # RESULT: pass
+kubectl -n mp-upgrade-postflight logs job/mp-upgrade-postflight                                  # RESULT: pass
 kubectl -n tsb get secret -o custom-columns=NAME:.metadata.name,VERSION:.metadata.resourceVersion > /tmp/secrets-after.txt
-diff /tmp/secrets-before.txt /tmp/secrets-after.txt       # no output: no Secret was changed
+diff /tmp/secrets-before.txt /tmp/secrets-after.txt              # no output: no Secret was changed
 ```
 
-The CP is upgraded the same way afterwards (`cp-install-argoCD-way/install/argocd/cp-application.yaml` and `cp-install-argoCD-way/postflight/config.yaml`).
+The install's hourly `mp-postflight` still expects 1.14.3005 after this, so it reports a FAIL for the version. That is the install's file: this upgrade does not edit it.
+Find the Applications: `argocd app list -l tetrate.io/flow=upgrade` (install: `-l tetrate.io/flow=install`; plane `prereqs`, `mp`, `cp`; stage `preflight`, `install`, `postflight`, `upgrade`).
+The CP is upgraded the same way later, in its own `cp-upgrade-argoCD-way/` (not written yet).

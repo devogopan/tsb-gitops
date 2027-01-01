@@ -73,7 +73,7 @@ done
 for v in $(grep -oE '\$\{?[A-Z_]{4,}' $SCRIPT | tr -d '${' | sort -u | grep -Ev '^(PATH|HOME)$'); do
   yes "the script variable $v is set in config or by the script" sh -c "yq -e '.data.$v' $CFG >/dev/null || grep -qE \"(^|[ ;])$v=\" $SCRIPT"
 done
-eq  "the config version is not the version of the install's rendered manifests" "1" "$(ls ../../mp-install-argoCD-way/install/manifests/in-cluster | grep -cx "$(yq -r '.data.TARGET_VERSION' $CFG)")"
+eq  "TARGET_VERSION is the one version of the upgrade (upgrade/versions.yaml)" "$(yq -r '.versions[0]' ../upgrade/versions.yaml)" "$(yq -r '.data.TARGET_VERSION' $CFG)"
 
 section "6 the script on sample data"
 # the ControlPlane check and the version check, on sample JSON (no cluster)
@@ -123,6 +123,38 @@ o="$(OAP_REPLICAS=1 oaprun)"
 yes "OAP at 1: the lost MP connection is a FAIL"    sh -c "printf '%s\n' \"\$0\" | grep -q '^FAIL: controlplane: managementPlaneConnection is false'" "$o"
 o="$(CPFILE=cp-edge.json oaprun)"
 yes "OAP at 0, XCP edge down: a FAIL"               sh -c "printf '%s\n' \"\$0\" | grep -q '^FAIL: controlplane: the XCP edge'" "$o"
+
+section "8 a cluster installed by hand (no cert-manager, no ESO, no Vault)"
+# the stub kubectl knows no Certificates and no ExternalSecrets, and Vault and the issuers answer nothing
+cat > $OAPDIR/bin/kubectl <<STUB
+#!/bin/sh
+case "\$*" in
+  *"get deploy oap-deployment"*|*"get deploy oap "*) echo "\${OAP_REPLICAS:-1}";;
+  *"get controlplane"*) cat $OAPDIR/\${CPFILE:-cp.json};;
+  *"get managementplane"*) echo '{"status":{"phase":"INSTALLED","tsbVersion":"v1.14.3020","components":{"apiServer":{"status":"INSTALLED"}}}}';;
+  *"get deploy -o json"*) echo '{"items":[{"metadata":{"name":"a"},"spec":{"replicas":1},"status":{"readyReplicas":1}}]}';;
+  *"get pods"*) echo '{"items":[]}';;
+  *) exit 1;;
+esac
+STUB
+printf '#!/bin/sh\ncase "$*" in *"-w"*) for a in $ABSENT; do case "$*" in *"$a"*) printf 404; exit 0;; esac; done; printf 200;; *) echo;; esac\n' > $OAPDIR/bin/curl
+chmod +x $OAPDIR/bin/kubectl $OAPDIR/bin/curl
+sed 's/"phase":"FAILED"/"phase":"INSTALLED"/; s/"managementPlaneConnection":{"connected":false[^}]*}/"managementPlaneConnection":{"connected":true}/; s/"oap":{[^}]*}/"oap":{"connected":true,"status":"INSTALLED"}/' $OAPDIR/cp.json > $OAPDIR/cp-ok.json
+handrun() { env PATH=$OAPDIR/bin:$PATH NS=tsb MP_NAMESPACE=tsb MP_NAME=managementplane TARGET_VERSION=1.14.3020 OAP_DEPLOYMENT=oap RESTART_WARN=5 EXPIRY_WARN_DAYS=15 CHECK_CERTIFICATES=false ISSUERS= ESO_STORE= VAULT_ADDR= ENVOY_ADDR= CP_NAMESPACE=istio-system CP_NAME=controlplane CP_OAP_DEPLOYMENT=oap-deployment CP_REQUIRE_CONNECTED=true "$@" sh $SCRIPT 2>&1; }
+o="$(CPFILE=cp-ok.json handrun)"
+eq  "all empty: no FAIL"                            "0" "$(printf '%s\n' "$o" | grep -c '^FAIL')"
+eq  "all empty: RESULT pass"                        "1" "$(printf '%s\n' "$o" | grep -c '^RESULT: pass')"
+eq  "all empty: five checks are SKIP, each named"   "5" "$(printf '%s\n' "$o" | grep -c '^SKIP: \(certificates\|issuers\|eso\|vault\|envoy\)')"
+o="$(CPFILE=cp-ok.json handrun CHECK_CERTIFICATES=true)"
+yes "CHECK_CERTIFICATES true and none found: a FAIL"  sh -c "printf '%s\n' \"\$0\" | grep -q '^FAIL: certificates'" "$o"
+o="$(CPFILE=cp-ok.json handrun VAULT_ADDR=http://nowhere:1 ABSENT=sys/health)"
+yes "VAULT_ADDR set and Vault not answering: a FAIL" sh -c "printf '%s\n' \"\$0\" | grep -q '^FAIL: vault'" "$o"
+o="$(CPFILE=cp-ok.json handrun ISSUERS=vault-tsb-certs)"
+yes "an issuer named and missing: a FAIL"           sh -c "printf '%s\n' \"\$0\" | grep -q '^FAIL: issuer'" "$o"
+o="$(CPFILE=cp-ok.json handrun ESO_STORE=vault-backend)"
+yes "a store named and missing: a FAIL"             sh -c "printf '%s\n' \"\$0\" | grep -q '^FAIL: eso'" "$o"
+o="$(CPFILE=cp-ok.json handrun TARGET_VERSION=1.14.3005)"
+yes "a hand-installed MP on another version: still a FAIL" sh -c "printf '%s\n' \"\$0\" | grep -q '^FAIL: managementplane: version'" "$o"
 
 echo
 if [ "$FAIL" = 0 ]; then echo "ALL $PASS CHECKS PASSED"; else echo "$FAIL FAILED, $PASS passed"; exit 1; fi
