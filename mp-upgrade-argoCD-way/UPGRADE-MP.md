@@ -27,7 +27,7 @@ All the Applications have manual sync. To add a cluster: copy `clusters/in-clust
 
 ## The version
 
-ONE version: `upgrade/versions.yaml`. Three more files name it and must agree. The tests fail if they do not:
+ONE version: `upgrade/versions.yaml`. Three more files and the Application path name it, and must agree. The tests fail if they do not. You do not edit them by hand: `upgrade/set-version.sh <version>` does (section 6).
 
 | File | Setting |
 |---|---|
@@ -206,8 +206,18 @@ For the MP objects: retire the upgrade Application without cascade (`kubectl -n 
 
 ## 6. The next version
 
-Everything that names a version is in the table under "The version". Replace the version in `upgrade/versions.yaml`, run `./render.sh --all` and `./test.sh` in `upgrade/`
-(it also removes nothing by itself: delete the old `manifests/in-cluster/<old>` and `values/in-cluster/<old>.yaml`), set the same version in the three other files and in the Application path, and the same checks follow.
+One command, in `upgrade/`. It edits the five places (the table under "The version"), deletes the old render, renders the new version, and runs the four `test.sh`:
+
+```bash
+cd mp-upgrade-argoCD-way/upgrade
+./set-version.sh 1.14.3025              # the chart must exist; it needs the network for the render
+git diff                                # five config files, and the new manifests/ and values/
+git add -A . .. && git commit && git push
+```
+
+It checks all five places before it changes any (a place that does not name the current version stops it, and nothing is changed), and it does not touch `MP_VERSION` and `CP_VERSIONS`
+(what runs now; you set them after the upgrade). `./set-version.sh <version> --no-render` only edits, without the network. It does `in-cluster` only: for another cluster it names the folders
+you edit by hand the same way. The hand edit is still checked by the tests, so a missed place fails.
 The CP is the same pattern in its own `cp-upgrade-argoCD-way/` (not written yet).
 
 ## 7. Changing the checks

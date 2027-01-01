@@ -249,6 +249,7 @@ curl -sk -u admin:<password> https://<envoy-ip>:8443/v2/organizations/tetrate/cl
 
 The upgrade is its own set of folders, Applications, projects and namespaces, all in `mp-upgrade-argoCD-way/`. You edit nothing in the install folders.
 The details and the reasons are in `mp-upgrade-argoCD-way/UPGRADE-MP.md`. The one version is `mp-upgrade-argoCD-way/upgrade/versions.yaml`.
+To use another version, run `mp-upgrade-argoCD-way/upgrade/set-version.sh <version>` first: it sets it in all five places, renders and tests.
 
 ```bash
 # 8.1 the images (Tetrate login from Vault, only while the Job runs)

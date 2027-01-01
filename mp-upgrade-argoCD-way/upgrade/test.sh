@@ -72,6 +72,20 @@ section "5 separate from the install"
 no  "no setting of this folder points into mp-install-argoCD-way (comments may name it)" sh -c "cat argocd/*.yaml versions.yaml render.sh apply-customization.sh | grep -v '^ *#' | grep -n 'mp-install-argoCD-way'"
 yes "render.sh has its own versions.yaml"            grep -q 'versions.yaml' render.sh
 
+section "7 set-version.sh (on a copy, edit only)"
+yes "set-version.sh is executable and has valid syntax" sh -c "test -x set-version.sh && bash -n set-version.sh"
+SV=$(mktemp -d); mkdir -p $SV/upgrade; cp versions.yaml set-version.sh $SV/upgrade/; cp -R argocd $SV/upgrade/
+for d in image-sync preflight postflight; do mkdir -p $SV/$d; cp -R ../$d/clusters $SV/$d/; done
+( cd $SV/upgrade && ./set-version.sh 1.14.3099 --no-render >/dev/null 2>&1 )
+eq  "a new version is written to the five places"   "5" "$(grep -rl '1.14.3099' $SV | wc -l | tr -d ' ')"
+eq  "the preflight TSB_VERSION is the new one"      "1.14.3099" "$(yq -r 'select(.metadata.name == "version-skew-config") | .data.TSB_VERSION' $SV/preflight/clusters/in-cluster/config.yaml | grep -v '^---$')"
+eq  "what runs now (MP_VERSION, CP_VERSIONS) is not touched" "$(yq -r 'select(.metadata.name == "version-skew-config") | .data.MP_VERSION + " " + .data.CP_VERSIONS' ../preflight/clusters/in-cluster/config.yaml | grep -v '^---$')" "$(yq -r 'select(.metadata.name == "version-skew-config") | .data.MP_VERSION + " " + .data.CP_VERSIONS' $SV/preflight/clusters/in-cluster/config.yaml | grep -v '^---$')"
+perl -pi -e 's/TARGET_VERSION: "1.14.3099"/TARGET_VERSION: "9.9.9"/' $SV/postflight/clusters/in-cluster/config.yaml
+( cd $SV/upgrade && ./set-version.sh 1.14.3100 --no-render >/dev/null 2>&1 ); rc=$?
+eq  "one place that does not name the old version: it refuses, and changes nothing" "0" "$(grep -rl '1.14.3100' $SV | wc -l | tr -d ' ')"
+no  "a version that is not x.y.z is refused"        sh -c "cd $SV/upgrade && ./set-version.sh 1.14 --no-render"
+/bin/rm -rf $SV
+
 if [ -z "$QUICK" ]; then
   section "6 a fresh render equals what is committed"
   yes "render.sh --check"                            ./render.sh --check
